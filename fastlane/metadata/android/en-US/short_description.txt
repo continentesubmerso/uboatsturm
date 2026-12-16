@@ -1,1 +1,0 @@
-Command a U-boat in this 2D submarine simulation and sink your enemies.
