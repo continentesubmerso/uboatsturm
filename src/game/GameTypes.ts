@@ -276,7 +276,7 @@ export interface PeriscopeTdcStatus {
 export interface CatalinaAlertStatus {
     active: boolean;
     inScene: boolean;
-    phase: 'inactive' | 'approaching' | 'circling' | 'attacking' | 'departing' | 'crashing';
+    phase: 'inactive' | 'approaching' | 'outbound_straight' | 'turn_to_reengage' | 'attacking' | 'departing' | 'crashing';
     suppressed: boolean;
     reactionRemainingSec: number;
     reactionTotalSec: number;

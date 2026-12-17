@@ -136,6 +136,9 @@ interface BalanceConfiguration {
         surfaceDespawnDistanceM: number;
         catalinaUnlockMerchantsSunk: number;
         catalinaReattackDelaySec: number;
+        catalinaOutboundStraightDistM: number;
+        catalinaReengageTurnRateRadSec: number;
+        catalinaReengageAlignTolDeg: number;
         catalinaShotDownMinSec: number;
         catalinaShotDownMaxSec: number;
     };
@@ -305,6 +308,9 @@ export const BALANCE_CONFIG = {
         surfaceDespawnDistanceM: 2850,
         catalinaUnlockMerchantsSunk: 3,
         catalinaReattackDelaySec: 15.0,
+        catalinaOutboundStraightDistM: 600,
+        catalinaReengageTurnRateRadSec: 0.34,
+        catalinaReengageAlignTolDeg: 5,
         catalinaShotDownMinSec: 300,
         catalinaShotDownMaxSec: 540
     }

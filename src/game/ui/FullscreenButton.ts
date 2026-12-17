@@ -81,7 +81,7 @@ export class FullscreenButton extends Phaser.GameObjects.Container {
     public override destroy(fromScene?: boolean): void {
         this.fullscreenDocument.removeEventListener('fullscreenchange', this.onFullscreenChange);
         this.fullscreenDocument.removeEventListener('webkitfullscreenchange', this.onFullscreenChange);
-        this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+        this.scene?.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
         super.destroy(fromScene);
     }
 

@@ -60,7 +60,7 @@ export class HelpButton extends Phaser.GameObjects.Container {
     }
 
     public override destroy(fromScene?: boolean): void {
-        this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+        this.scene?.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
         super.destroy(fromScene);
     }
 

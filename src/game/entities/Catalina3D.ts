@@ -186,12 +186,12 @@ export class Catalina3D {
     private evadeTargetHeadingRad = 0;
     private evadeTurnSign = 1;
     private hasEvadeTarget = false;
+    private reengageTurnSign: -1 | 1 = 1;
     private attackRunFlakHits = 0;
     private totalFlakHits = 0;
     private reactionTotalSec = 12.0;
     private reactionRemainingSec = 0;
     private phaseTimer = 0;
-    private reattackStaggerOffsetSec = 0;
     private crashSmokeTimer = 0;
     private crashFireTimer = 0;
     private damageSmokeTimer = 0;
@@ -332,7 +332,6 @@ export class Catalina3D {
 
     private circleCenterX = 0;
     private circleCenterZ = 0;
-    private circleAngle = 0;
     private planeScaleFactor = 1;
     private hiddenByDeepFog = false;
 
@@ -483,9 +482,7 @@ export class Catalina3D {
     }
 
     /** Permite disparo imediato opcional (ex: tecla P de teste). */
-    public setReattackStaggerOffset(offsetSec: number): void {
-        this.reattackStaggerOffsetSec = Math.max(0, offsetSec);
-    }
+    public setReattackStaggerOffset(_offsetSec: number): void {}
 
     public forceSpawn(subX: number, subZ: number, subHeadingRad: number): void {
         if (this.phase !== 'inactive') {
@@ -635,7 +632,9 @@ export class Catalina3D {
         this.totalFlakHits++;
         if (
             this.phase === 'attacking' ||
-            (this.phase === 'approaching' &&
+            ((this.phase === 'approaching' ||
+                this.phase === 'outbound_straight' ||
+                this.phase === 'turn_to_reengage') &&
                 Math.hypot(this.x - subX, this.z - subZ) <= 2000)
         ) {
             this.attackRunFlakHits++;
@@ -716,6 +715,22 @@ export class Catalina3D {
 
         let targetBank = 0;
 
+        if (
+            sub.depthState === 'DEEP' &&
+            this.phase !== 'departing' &&
+            this.phase !== 'crashing'
+        ) {
+            this.phase = 'departing';
+            this.phaseTimer = 0;
+            this.committedToAttack = false;
+            this.bombsToDropCount = this.bombsDroppedCount;
+            this.strafeShotsLeftInBurst = 0;
+            this.hasEvadeTarget = false;
+            if (this.alarmTriggered) {
+                this.onEvaded?.();
+            }
+        }
+
         switch (this.phase) {
             case 'approaching': {
                 if (this.alarmTriggered) {
@@ -792,14 +807,9 @@ export class Catalina3D {
                 }
 
                 if (this.phaseTimer >= 2.3) {
-                    this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
-        this.phaseTimer = 0;
-                    if (!this.isSuppressed && sub.depthM < 8) {
-                        this.phase = 'circling';
-                        this.circleCenterX = sub.x;
-                        this.circleCenterZ = sub.z;
+                    this.phaseTimer = 0;
+                    if (!this.isSuppressed && sub.depthState !== 'DEEP') {
+                        this.phase = 'outbound_straight';
                     } else {
                         this.phase = 'departing';
                     }
@@ -807,62 +817,65 @@ export class Catalina3D {
                 break;
             }
 
-            case 'circling': {
-                if (this.isSuppressed) {
-                    this.phase = 'departing';
-                    this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
-        this.phaseTimer = 0;
-                    if (!this.hasEvadeTarget) {
-                        this.evadeTurnSign = Math.random() < 0.5 ? -1 : 1;
-                        this.evadeTargetHeadingRad = Phaser.Math.Angle.Wrap(
-                            this.headingRad + this.evadeTurnSign * (Math.PI / 4)
-                        );
-                        this.hasEvadeTarget = true;
-                    }
-                    if (this.alarmTriggered) {
-                        this.onEvaded?.();
-                    }
-                    break;
-                }
-                this.phaseTimer += dt;
-                const circleRadius = 110;
-                const angSpeed = (Catalina3D.CRUISE_SPEED * 0.82 * this.damageSpeedMult) / circleRadius;
-                this.circleAngle += angSpeed * dt;
-                this.circleCenterX = Phaser.Math.Linear(this.circleCenterX, sub.x, 1 - Math.exp(-0.8 * dt));
-                this.circleCenterZ = Phaser.Math.Linear(this.circleCenterZ, sub.z, 1 - Math.exp(-0.8 * dt));
-                this.x = this.circleCenterX + Math.cos(this.circleAngle) * circleRadius;
-                this.z = this.circleCenterZ + Math.sin(this.circleAngle) * circleRadius;
-                this.y = Phaser.Math.Linear(this.y, Catalina3D.ALTITUDE_Y, 1 - Math.exp(-2 * dt));
-                const tx = -Math.sin(this.circleAngle);
-                const tz = Math.cos(this.circleAngle);
-                this.headingRad = Math.atan2(tx, -tz);
-                targetBank = -0.42;
+            case 'outbound_straight': {
+                const sinH = Math.sin(this.headingRad);
+                const cosH = Math.cos(this.headingRad);
+                this.x += sinH * Catalina3D.CRUISE_SPEED * this.damageSpeedMult * dt;
+                this.z += -cosH * Catalina3D.CRUISE_SPEED * this.damageSpeedMult * dt;
+                this.y = Phaser.Math.Linear(
+                    this.y,
+                    Catalina3D.ALTITUDE_Y + Math.sin(timeSec * 1.8) * 0.55,
+                    1 - Math.exp(-2.4 * dt)
+                );
+                targetBank = 0;
 
-                if (sub.depthM < 8) {
-                    if (
-                        this.phaseTimer >=
-                        BALANCE_CONFIG.encounters.catalinaReattackDelaySec +
-                            this.reattackStaggerOffsetSec
-                    ) {
-                        this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
-        this.phaseTimer = 0;
-                        this.reattackStaggerOffsetSec = 0;
-                        this.phase = 'approaching';
-                    }
-                } else if (this.phaseTimer >= 6.5) {
-                    this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
-        this.phaseTimer = 0;
-                    this.phase = 'departing';
-                    if (this.alarmTriggered) {
-                        this.onEvaded?.();
-                    }
+                if (distToSub >= BALANCE_CONFIG.encounters.catalinaOutboundStraightDistM) {
+                    this.reengageTurnSign = Math.random() < 0.5 ? -1 : 1;
+                    this.phaseTimer = 0;
+                    this.phase = 'turn_to_reengage';
                 }
+                break;
+            }
+
+            case 'turn_to_reengage': {
+                const desiredHeading = Math.atan2(sub.x - this.x, -(sub.z - this.z));
+                const diff = Phaser.Math.Angle.Wrap(desiredHeading - this.headingRad);
+                const tolRad = Phaser.Math.DegToRad(
+                    BALANCE_CONFIG.encounters.catalinaReengageAlignTolDeg
+                );
+
+                if (Math.abs(diff) <= tolRad) {
+                    this.headingRad = desiredHeading;
+                    this.attackRunFlakHits = 0;
+                    this.phaseTimer = 0;
+                    this.circleCenterX = sub.x;
+                    this.circleCenterZ = sub.z;
+                    this.phase = 'approaching';
+                } else {
+                    const bankFactor = Phaser.Math.Clamp(
+                        Math.abs(this.bankNode.rotationZ) / 0.28,
+                        0.25,
+                        1.0
+                    );
+                    const step =
+                        BALANCE_CONFIG.encounters.catalinaReengageTurnRateRadSec *
+                        bankFactor *
+                        dt;
+                    this.headingRad = Phaser.Math.Angle.Wrap(
+                        this.headingRad + this.reengageTurnSign * step
+                    );
+                    targetBank = -this.reengageTurnSign * 0.46;
+                }
+
+                const sinH = Math.sin(this.headingRad);
+                const cosH = Math.cos(this.headingRad);
+                this.x += sinH * Catalina3D.CRUISE_SPEED * this.damageSpeedMult * dt;
+                this.z += -cosH * Catalina3D.CRUISE_SPEED * this.damageSpeedMult * dt;
+                this.y = Phaser.Math.Linear(
+                    this.y,
+                    Catalina3D.ALTITUDE_Y + Math.sin(timeSec * 1.8) * 0.55,
+                    1 - Math.exp(-2.4 * dt)
+                );
                 break;
             }
 
@@ -872,9 +885,15 @@ export class Catalina3D {
                     const err = Phaser.Math.Angle.Wrap(
                         this.evadeTargetHeadingRad - this.headingRad
                     );
-                    const turnStep = Phaser.Math.Clamp(err, -0.85 * dt, 0.85 * dt);
+                    const bankFactor = Phaser.Math.Clamp(
+                        Math.abs(this.bankNode.rotationZ) / 0.28,
+                        0.25,
+                        1.0
+                    );
+                    const maxTurn = 0.38 * bankFactor * dt;
+                    const turnStep = Phaser.Math.Clamp(err, -maxTurn, maxTurn);
                     this.headingRad = Phaser.Math.Angle.Wrap(this.headingRad + turnStep);
-                    targetBank = -Phaser.Math.Clamp(err * 1.4, -0.52, 0.52);
+                    targetBank = -Phaser.Math.Clamp(err * 1.1, -0.48, 0.48);
                 }
                 const sinH = Math.sin(this.headingRad);
                 const cosH = Math.cos(this.headingRad);
@@ -886,7 +905,7 @@ export class Catalina3D {
                     1 - Math.exp(-0.9 * dt)
                 );
 
-                if (this.phaseTimer >= 22.0 || distToSub > 1450) {
+                if (distToSub >= 2450 || this.phaseTimer >= 70.0) {
                     this.deactivate();
                     return;
                 }
@@ -983,12 +1002,16 @@ export class Catalina3D {
             const coneActive =
                 this.phase === 'approaching' ||
                 this.phase === 'attacking' ||
-                this.phase === 'circling';
+                this.phase === 'outbound_straight' ||
+                this.phase === 'turn_to_reengage';
             this.searchConeMesh.visible = coneActive;
             this.searchRingMesh.visible = coneActive;
             this.searchConeMesh.alpha = this.phase === 'attacking' ? 0.17 : 0.08 + pulse * 0.05;
             this.searchRingMesh.alpha = this.phase === 'attacking' ? 0.24 : 0.11 + pulse * 0.08;
-            const coneColor = this.phase === 'circling' ? 0xffb84d : 0xff3b30;
+            const coneColor =
+                this.phase === 'outbound_straight' || this.phase === 'turn_to_reengage'
+                    ? 0xffb84d
+                    : 0xff3b30;
             this.searchConeMesh.setColor(coneColor);
             this.searchRingMesh.setColor(coneColor);
         }
@@ -1212,6 +1235,9 @@ export class Catalina3D {
         this.phaseTimer = 0;
         this.alarmTriggered = false;
         this.isSuppressed = false;
+        this.hasEvadeTarget = false;
+        this.reengageTurnSign = 1;
+        this.bankNode.rotationZ = 0;
         this.attackRunFlakHits = 0;
         this.totalFlakHits = 0;
         this.damageSmokeTimer = 0;
@@ -1266,16 +1292,9 @@ export class Catalina3D {
             this.bombRippleTimer = 0;
             this.headingRad = Math.atan2(sub.x - this.x, -(sub.z - this.z));
         } else {
-            this.phase = 'circling';
-            this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
-        this.phaseTimer = 0;
+            this.phase = 'outbound_straight';
+            this.phaseTimer = 0;
             this.committedToAttack = false;
-            const circleRadius = 76;
-            this.circleAngle = Math.atan2(this.z - this.circleCenterZ, this.x - this.circleCenterX);
-            this.circleCenterX = this.x - Math.cos(this.circleAngle) * circleRadius;
-            this.circleCenterZ = this.z - Math.sin(this.circleAngle) * circleRadius;
         }
     }
 
@@ -1296,6 +1315,8 @@ export class Catalina3D {
         this.phase = 'inactive';
         this.alarmTriggered = false;
         this.isSuppressed = false;
+        this.hasEvadeTarget = false;
+        this.reengageTurnSign = 1;
         this.damageSmokeTimer = 0;
         this.damageSparkTimer = 0;
         this.damageSpeedMult = 1.0;
@@ -1307,21 +1328,18 @@ export class Catalina3D {
 
     private suppressAttackRun(): void {
         this.isSuppressed = true;
-        this.phase = 'circling';
-        this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
+        this.phase = 'departing';
         this.phaseTimer = 0;
         this.committedToAttack = false;
         this.bombsToDropCount = this.bombsDroppedCount;
         this.strafeShotsLeftInBurst = 0;
-        const circleRadius = 76;
-        this.circleAngle = Math.atan2(
-            this.z - this.circleCenterZ,
-            this.x - this.circleCenterX
-        );
-        this.circleCenterX = this.x - Math.cos(this.circleAngle) * circleRadius;
-        this.circleCenterZ = this.z - Math.sin(this.circleAngle) * circleRadius;
+        if (!this.hasEvadeTarget) {
+            this.evadeTurnSign = Math.random() < 0.5 ? -1 : 1;
+            this.evadeTargetHeadingRad = Phaser.Math.Angle.Wrap(
+                this.headingRad + this.evadeTurnSign * (Math.PI / 4)
+            );
+            this.hasEvadeTarget = true;
+        }
         this.onSuppressed?.();
     }
 

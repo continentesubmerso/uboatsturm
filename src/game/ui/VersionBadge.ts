@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 
 /** Versão exibida no canto inferior direito. Altere aqui para atualizar o HUD. */
-export const GAME_VERSION = '0.2.0';
+export const GAME_VERSION = '0.2.2';
 
 /**
  * Selo discreto de FPS + versão no canto inferior direito da tela.

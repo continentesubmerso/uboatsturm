@@ -1,3 +1,5 @@
+import { SubsystemId } from '../GameTypes';
+
 export const CREW_DIALOGUE_COLORS = {
     critical: '#ff6b61',
     merchant: '#ffe082',
@@ -15,6 +17,7 @@ export const CREW_DIALOGUE = {
     catalinaSpotted2km: ['LOOKOUT: Catalina at 2km', 'BRIDGE: Aircraft at 2km!'],
     catalinaSpotted1km: ['LOOKOUT: Catalina at 1km', 'BRIDGE: Catalina at 1km!'],
     airAttack: ['BRIDGE: Air attack inbound!'],
+    catalinaAttack: ['BRIDGE: Catalina attack!'],
     batteryCritical: ['ENGINES: Battery < 10% — Surface!'],
     corvetteSpotted1km: ['LOOKOUT: Corvette at 1km', 'BRIDGE: Corvette at 1km!'],
     corvetteSpotted500m: ['LOOKOUT: Corvette at 500m', 'BRIDGE: Corvette at 500m!'],
@@ -106,4 +109,32 @@ export function formatLookoutDialogue(
         ? twoLookouts ? '1km' : '500m'
         : twoLookouts ? '2km' : '1km';
     return `LOOKOUT: ${contact} ${cardinal} (${range})`;
+}
+
+const SUBSYSTEM_LABELS: Record<SubsystemId, string> = {
+    [SubsystemId.PRESSURE_HULL]: 'Pressure hull',
+    [SubsystemId.DIESEL_TANKS]: 'Diesel tanks',
+    [SubsystemId.ENGINES]: 'Engines',
+    [SubsystemId.RUDDER_PROPELLERS]: 'Rudder/propellers',
+    [SubsystemId.BATTERY_BANKS]: 'Battery banks',
+    [SubsystemId.BALLAST_HATCH]: 'Ballast/hatch',
+    [SubsystemId.HYDROPHONE]: 'Hydrophone',
+    [SubsystemId.TORPEDO_TUBES]: 'Torpedo tubes',
+    [SubsystemId.PERISCOPE]: 'Periscope',
+    [SubsystemId.DECK_GUN_88]: '88mm deck gun',
+    [SubsystemId.FLAK_20]: '20mm FlaK'
+};
+
+export function formatFloodingMilestoneDialogue(milestonePct: number): string {
+    return `ENG: Flooding at ${milestonePct}%!`;
+}
+
+export function formatContainmentDialogue(
+    phase: 'start' | 'half' | 'done',
+    id: SubsystemId
+): string {
+    const label = SUBSYSTEM_LABELS[id];
+    if (phase === 'start') return `ENG: Containing ${label}...`;
+    if (phase === 'half') return `ENG: ${label} 50% contained`;
+    return `ENG: ${label} contained!`;
 }

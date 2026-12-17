@@ -53,7 +53,7 @@ export class ThrottleLever extends Phaser.GameObjects.Container {
         this.engineBar = scene.add.graphics();
 
         const title = scene.add
-            .text(0, -h / 2 + 9, 'POTÊNCIA', {
+            .text(0, -h / 2 + 9, 'THROTTLE', {
                 fontFamily: 'monospace',
                 fontSize: '8px',
                 fontStyle: 'bold',

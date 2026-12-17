@@ -144,7 +144,7 @@ export class NorthAtlanticMap3D {
             };
         }
         if (x < NorthAtlanticMap3D.ZONE_WEST_X) {
-            return { id: 'US_COAST', label: 'COSTA AMERICANA' };
+            return { id: 'US_COAST', label: 'US COAST' };
         }
         if (x > NorthAtlanticMap3D.ZONE_EAST_X) {
             return { id: 'BISCAY_CHANNEL', label: 'BAY OF BISCAY / CHANNEL' };

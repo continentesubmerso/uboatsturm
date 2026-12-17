@@ -4,6 +4,8 @@ import { Effects3D } from '../engine3d/Effects3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import {
     CREW_DIALOGUE_COLORS,
+    formatContainmentDialogue,
+    formatFloodingMilestoneDialogue,
     getCrewDialogue
 } from '../config/crewDialogueConfig';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
@@ -2303,7 +2305,7 @@ export class Submarine3D implements SubmarineControllable {
                 if (milestone > this.lastFloodMilestone) {
                     this.lastFloodMilestone = milestone;
                     this.onCombatMessage?.({
-                        title: `ENG: Alagamento em ${milestone}%!`,
+                        title: formatFloodingMilestoneDialogue(milestone),
                         color: CREW_DIALOGUE_COLORS.damageCrit
                     });
                 }
@@ -2347,7 +2349,7 @@ export class Submarine3D implements SubmarineControllable {
                     BALANCE_CONFIG.damage.containmentRepairMaxSec
                 );
                 this.onCombatMessage?.({
-                    title: `ENG: Containing ${this.getSubsystemLabel(nextSub as SubsystemId)}...`,
+                    title: formatContainmentDialogue('start', nextSub as SubsystemId),
                     color: CREW_DIALOGUE_COLORS.damageRepaired
                 });
             }
@@ -2371,7 +2373,7 @@ export class Submarine3D implements SubmarineControllable {
         if (d.repairProgress01 >= 0.5 && !this.repairHalfAnnounced) {
             this.repairHalfAnnounced = true;
             this.onCombatMessage?.({
-                title: `ENG: ${this.getSubsystemLabel(activeSub)} 50% contained`,
+                title: formatContainmentDialogue('half', activeSub),
                 color: CREW_DIALOGUE_COLORS.damageRepaired
             });
         }
@@ -2381,36 +2383,9 @@ export class Submarine3D implements SubmarineControllable {
             d.repairProgress01 = 0;
             this.repairElapsedSec = 0;
             this.onCombatMessage?.({
-                title: `ENG: ${this.getSubsystemLabel(activeSub)} contained!`,
+                title: formatContainmentDialogue('done', activeSub),
                 color: CREW_DIALOGUE_COLORS.damageRepaired
             });
-        }
-    }
-
-    private getSubsystemLabel(id: SubsystemId): string {
-        switch (id) {
-            case SubsystemId.PRESSURE_HULL:
-                return 'Pressure hull';
-            case SubsystemId.DIESEL_TANKS:
-                return 'Diesel tanks';
-            case SubsystemId.ENGINES:
-                return 'Engines';
-            case SubsystemId.RUDDER_PROPELLERS:
-                return 'Rudder/propellers';
-            case SubsystemId.BATTERY_BANKS:
-                return 'Battery banks';
-            case SubsystemId.BALLAST_HATCH:
-                return 'Ballast/hatch';
-            case SubsystemId.HYDROPHONE:
-                return 'Hydrophone';
-            case SubsystemId.TORPEDO_TUBES:
-                return 'Torpedo tubes';
-            case SubsystemId.PERISCOPE:
-                return 'Periscope';
-            case SubsystemId.DECK_GUN_88:
-                return '88mm deck gun';
-            case SubsystemId.FLAK_20:
-                return '20mm FlaK';
         }
     }
 

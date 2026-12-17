@@ -112,7 +112,7 @@ export class GunCrankControl extends Phaser.GameObjects.Container {
         this.sceneInput.off(Phaser.Input.Events.POINTER_MOVE, this.handlePointerMove, this);
         this.sceneInput.off(Phaser.Input.Events.POINTER_UP, this.handlePointerUp, this);
         this.sceneInput.off(Phaser.Input.Events.POINTER_UP_OUTSIDE, this.handlePointerUp, this);
-        this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+        this.scene?.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
         super.destroy(fromScene);
     }
 

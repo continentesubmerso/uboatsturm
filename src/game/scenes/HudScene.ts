@@ -76,6 +76,7 @@ export class HudScene extends Phaser.Scene {
     private logbookButtonHit!: Phaser.GameObjects.Rectangle;
     private logbookOpen = false;
     private gameOverShown = false;
+    private restarting = false;
     private helpOpen = false;
     private depthLever!: DepthLever;
     private fireButton!: FireTorpedoButton;
@@ -243,10 +244,12 @@ export class HudScene extends Phaser.Scene {
 
         // Splash screen / mapa de teclas (H) — clique ou H libera o jogo
         this.helpOverlay = new HelpOverlay(this, () => this.closeHelp());
+        this.gameOverShown = false;
+        this.restarting = false;
         this.gameOverOverlay = new GameOverOverlay(this, () => {
+            if (this.restarting) return;
+            this.restarting = true;
             this.gameOverOverlay.hide();
-            this.gameOverShown = false;
-            this.scene.stop('Game');
             this.scene.start('Game');
         });
         this.helpOpen = true;
@@ -1148,14 +1151,18 @@ export class HudScene extends Phaser.Scene {
         if (cat.phase !== this.lastAlarmPhase) {
             this.lastAlarmPhase = cat.phase;
             const brgText = Math.round(cat.bearingDeg).toString().padStart(3, '0');
-            if (cat.phase === 'approaching' || cat.phase === 'circling') {
+            if (
+                cat.phase === 'approaching' ||
+                cat.phase === 'outbound_straight' ||
+                cat.phase === 'turn_to_reengage'
+            ) {
                 this.statusPanels.pushCrewMessage(
                     `LOOKOUT: ALARM! Catalina at ${brgText}°!`,
                     CREW_DIALOGUE_COLORS.critical
                 );
             } else if (cat.phase === 'attacking') {
                 this.statusPanels.pushCrewMessage(
-                    'PONTE: Ataque do Catalina!',
+                    getCrewDialogue('catalinaAttack'),
                     CREW_DIALOGUE_COLORS.critical
                 );
             }

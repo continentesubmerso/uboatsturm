@@ -245,13 +245,13 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
     }
 
     public override destroy(fromScene?: boolean): void {
-        this.scene.input.off(Phaser.Input.Events.POINTER_UP, this.releaseFlakTrigger, this);
-        this.scene.input.off(
+        this.scene?.input.off(Phaser.Input.Events.POINTER_UP, this.releaseFlakTrigger, this);
+        this.scene?.input.off(
             Phaser.Input.Events.POINTER_UP_OUTSIDE,
             this.releaseFlakTrigger,
             this
         );
-        this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+        this.scene?.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
         super.destroy(fromScene);
     }
 
@@ -610,10 +610,10 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             let targetLabel = '';
             if (inScene && cat) {
                 targetLabel = cat.suppressed
-                    ? 'CATALINA • DESVIANDO'
+                    ? 'CATALINA • EVADING'
                     : this.activeLookoutCount >= 1
-                      ? `ALVO: CATALINA ${Math.round(cat.distanceM)}m`
-                      : 'ALVO: CATALINA ---m';
+                      ? `TARGET: CATALINA ${Math.round(cat.distanceM)}m`
+                      : 'TARGET: CATALINA ---m';
             }
             if (targetLabel !== this.lastFlakTargetLabel) {
                 this.reticleReadout.setText(targetLabel);
@@ -637,11 +637,11 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
                         this.activeLookoutCount === 0
                             ? '---m'
                             : flak.effectiveRangeM < 0
-                              ? 'BAIXO'
+                              ? 'LOW'
                               : `${Math.round(flak.effectiveRangeM)}m`;
-                    readoutLabel = `TIRO: ${formattedRange} • PENTE ${flak.magazineAmmo}/${flak.magazineSize} (${flak.ammoRemaining}) • AZ ${azSign}${azimuth}°`;
+                    readoutLabel = `RNG: ${formattedRange} • MAG ${flak.magazineAmmo}/${flak.magazineSize} (${flak.ammoRemaining}) • AZ ${azSign}${azimuth}°`;
                 } else {
-                    readoutLabel = `PENTE ${flak.magazineAmmo}/${flak.magazineSize} (${flak.ammoRemaining}) • ELV ${elSign}${elevation}° • AZ ${azSign}${azimuth}°`;
+                    readoutLabel = `MAG ${flak.magazineAmmo}/${flak.magazineSize} (${flak.ammoRemaining}) • ELV ${elSign}${elevation}° • AZ ${azSign}${azimuth}°`;
                 }
                 if (readoutLabel !== this.lastFlakReadoutLabel) {
                     this.readout.setText(readoutLabel);
@@ -701,14 +701,14 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             ) {
                 const kindLabel =
                     target.kind === 'merchant'
-                        ? 'CARGUEIRO'
+                        ? 'MERCHANT'
                         : target.kind === 'corvette'
-                          ? 'CORVETA'
+                          ? 'CORVETTE'
                           : 'CATALINA';
                 this.reticleReadout.setText(
                     labelHasDistance
-                        ? `ALVO: ${kindLabel} ${displayedDistance}m`
-                        : `ALVO: ${kindLabel} ---m`
+                        ? `TARGET: ${kindLabel} ${displayedDistance}m`
+                        : `TARGET: ${kindLabel} ---m`
                 );
                 this.lastReticleKind = target.kind;
                 this.lastReticleDistance = displayedDistance;
@@ -741,8 +741,8 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
                 const formattedRange = hasDistance ? `${range}m` : '---m';
                 this.readout.setText(
                     hasTarget
-                        ? `TIRO: ${formattedRange}  •  AZ ${formattedAzimuth}°`
-                        : `TIRO ${formattedRange}  •  AZ ${formattedAzimuth}°`
+                        ? `RNG: ${formattedRange}  •  AZ ${formattedAzimuth}°`
+                        : `RNG ${formattedRange}  •  AZ ${formattedAzimuth}°`
                 );
                 this.lastReadoutAzimuth = azimuth;
                 this.lastReadoutRange = range;
