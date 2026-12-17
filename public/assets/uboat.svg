@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 226" width="560" height="226" fill="none" role="img" aria-label="UBOAT Sturm - Type VIIC">
+  <defs>
+    
+    <radialGradient id="oceanBackdrop" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#3c7394" stop-opacity="0.72" />
+      <stop offset="48%" stop-color="#1e4966" stop-opacity="0.52" />
+      <stop offset="82%" stop-color="#112b3d" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0d1d29" stop-opacity="0" />
+    </radialGradient>
+
+    
+    <linearGradient id="waterSheen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6ac2e6" stop-opacity="0" />
+      <stop offset="30%" stop-color="#6ac2e6" stop-opacity="0.22" />
+      <stop offset="70%" stop-color="#8ad8f5" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#6ac2e6" stop-opacity="0" />
+    </linearGradient>
+
+    
+    <linearGradient id="titleGold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffe7a3" />
+      <stop offset="52%" stop-color="#f0c052" />
+      <stop offset="100%" stop-color="#c48e24" />
+    </linearGradient>
+  </defs>
+
+  
+  <ellipse cx="280" cy="92" rx="252" ry="78" fill="url(#oceanBackdrop)" />
+
+  
+  <rect x="40" y="64" width="480" height="8" rx="4" fill="url(#waterSheen)" />
+  <rect x="64" y="114" width="432" height="10" rx="5" fill="url(#waterSheen)" fill-opacity="0.85" />
+
+  
+  <circle cx="222" cy="64" r="48" stroke="#7dd4f0" stroke-opacity="0.22" stroke-width="1.1" stroke-dasharray="10 6" />
+  <g stroke="#7dd4f0" stroke-opacity="0.32" stroke-width="1">
+    <line x1="222" y1="10" x2="222" y2="20" />
+    <line x1="168" y1="64" x2="177" y2="64" />
+    <line x1="267" y1="64" x2="276" y2="64" />
+  </g>
+
+  
+  <polygon points="84,36 112,35 124,44 92,43" fill="#b8ebff" fill-opacity="0.32" />
+  <polygon points="434,125 462,130 452,136 426,130" fill="#d9f4ff" fill-opacity="0.45" />
+
+  
+  <g id="uboat-3q">
+    
+    <polygon points="108,41 154,60 242,91 364,126 436,144 441,128 362,111 240,80 112,40" fill="#1e3f54" />
+    <polygon points="154,60 242,91 364,126 436,144 434,148 358,129 238,94 150,62" fill="#142d3e" />
+    
+    <polygon points="436,144 441,128 445,129 441,145" fill="#183345" />
+
+    
+    <polygon points="108,37 162,51 250,76 378,110 442,128 442,119 380,102 252,69 164,47 110,35" fill="#4f5c66" />
+    
+    <polygon points="110,35 164,47 252,69 380,102 442,119 441,123 379,106 250,73 162,50 109,37" fill="#8d9da8" />
+
+    
+    <polygon points="164,51 188,58 264,80 284,89 270,88 184,63" fill="#82939e" />
+    <polygon points="164,51 184,63 270,88 284,89 266,92 180,67" fill="#43535f" />
+
+    
+    <polygon points="364,111 384,116 375,120 356,115" fill="#3a4650" />
+    <polygon points="364,111 384,116 382,117.5 362,112.5" fill="#73828d" />
+
+    
+    <polygon points="110,35 115,33 198,49 268,63 346,83 402,99 444,117 442,119 380,102 252,69 164,47" fill="#272e34" />
+    
+    <polygon points="130,38 262,65 394,99 428,112 390,101 258,68 128,40" fill="#363f47" />
+
+    
+    <polygon points="442,117 446,118 445,129 441,128" fill="#3c4750" />
+    <polygon points="416,107 445,112 444,116 415,110" fill="#8d9da8" />
+    <polygon points="416,107 445,112 444,113.5 416,108.5" fill="#aebcc6" />
+
+    
+    <polygon points="176,47 196,52 196,63 176,57" fill="#63717b" />
+    <polygon points="176,47 187,44 205,48 196,52" fill="#4a5660" />
+    
+    <line x1="189" y1="47" x2="180" y2="38" stroke="#283138" stroke-width="2.2" stroke-linecap="square" />
+
+    
+    
+    <polygon points="195,64 195,43 224,49 224,71" fill="#6d7c87" />
+    
+    <polygon points="224,71 224,49 242,46 242,68" fill="#3a444d" />
+    
+    <polygon points="196,40 225,46 244,43 215,38" fill="#202930" />
+
+    
+    <g id="tower-crew">
+      
+      <rect x="204" y="34" width="5" height="9" fill="#1e2a36" />
+      <rect x="204.5" y="30.5" width="4" height="3.2" fill="#c9ab8e" />
+      <rect x="203.5" y="29" width="6" height="2" fill="#18222c" />
+      
+      <rect x="223" y="37" width="5" height="9" fill="#1e2a36" />
+      <rect x="223.5" y="33.5" width="4" height="3.2" fill="#c9ab8e" />
+      <rect x="222.5" y="32" width="6" height="2" fill="#18222c" />
+    </g>
+
+    
+    <polygon points="193,43 226,50 226,45.5 193,39" fill="#8d9da8" />
+    <polygon points="226,50 247,47 247,43 226,45.5" fill="#55626d" />
+    <polygon points="224,45.5 247,43 244,41.5 223,44" fill="#a2b1bc" />
+
+    
+    <g id="deck-gun-88-3q">
+      
+      <rect x="289" y="69" width="4.5" height="10" fill="#1e2a36" />
+      <rect x="289.5" y="66" width="3.5" height="2.8" fill="#c9ab8e" />
+      <rect x="288.5" y="64.5" width="5.5" height="1.8" fill="#16202a" />
+
+      
+      <polygon points="278,83 281,74 291,76 289,85" fill="#4f5c66" />
+      <polygon points="281,72.5 294,75 293,79 280,76.5" fill="#778691" />
+
+      
+      <line x1="292" y1="77.2" x2="334" y2="88.5" stroke="#364048" stroke-width="3.2" stroke-linecap="round" />
+      <line x1="292" y1="76.5" x2="334" y2="87.8" stroke="#9fb0bc" stroke-width="1.6" stroke-linecap="round" />
+
+      
+      <rect x="275" y="72" width="4.5" height="10.5" fill="#23313f" />
+      <rect x="275.5" y="69" width="3.5" height="2.8" fill="#c9ab8e" />
+      <rect x="274.5" y="67.5" width="5.5" height="1.8" fill="#16202a" />
+    </g>
+  </g>
+
+  
+  <text x="280" y="190" text-anchor="middle" fill="#09131c" fill-opacity="0.88" font-family="&#39;Segoe UI&#39;, &#39;Roboto&#39;, &#39;Liberation Sans&#39;, Arial, sans-serif" font-size="40" font-weight="800" letter-spacing="7">UBOAT STURM</text>
+
+  <text x="280" y="188" text-anchor="middle" fill="url(#titleGold)" font-family="&#39;Segoe UI&#39;, &#39;Roboto&#39;, &#39;Liberation Sans&#39;, Arial, sans-serif" font-size="40" font-weight="800" letter-spacing="7">UBOAT <tspan fill="#ffe7a3" font-weight="600">STURM</tspan></text>
+
+  
+  <g stroke="#5cc8e8" stroke-opacity="0.42" stroke-width="1">
+    <line x1="86" y1="208" x2="176" y2="208" />
+    <line x1="384" y1="208" x2="474" y2="208" />
+  </g>
+  <text x="280" y="212" text-anchor="middle" fill="#5cc8e8" fill-opacity="0.85" font-family="&#39;JetBrains Mono&#39;, &#39;Fira Code&#39;, &#39;Consolas&#39;, monospace" font-size="10.5" font-weight="600" letter-spacing="4">TYPE VIIC • ATLANTIK</text>
+</svg>
