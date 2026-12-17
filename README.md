@@ -114,28 +114,6 @@ npm run dev
 npm run dev-nolog
 ```
 
-### Type Checking & Production Build
-
-```bash
-# Static TypeScript type check
-./node_modules/.bin/tsc --noEmit
-
-# Build minified production bundle in dist/
-npm run build-nolog
-```
-
-To test the production bundle locally over HTTP (opening `dist/index.html` directly via `file://` blocks ES modules):
-
-```bash
-cd dist && python3 -m http.server 8080
-```
-
----
-
-## Development Transparency (Generative AI)
-
-Generative AI tools assisted development under human direction (code drafting, refactoring, debugging, English UI localization, and documentation/store copy). Game design, mechanics balancing, architecture decisions, and testing were performed manually. All in-game 3D geometry, shaders, HUD graphics, and audio are generated procedurally by code at runtime; the game does not connect to any generative AI services while running.
-
 ## License
 
 Released under the [MIT License](LICENSE).
