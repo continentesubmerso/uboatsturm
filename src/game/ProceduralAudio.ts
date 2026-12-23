@@ -162,7 +162,11 @@ const ELECTRIC_STAGE_PARAMS: Record<ThrottleStage, { freq1: number; gain: number
  * Motor de Áudio 100% Procedural baseado exclusivamente na Web Audio API nativa.
  * Zero arquivos externos, zero bibliotecas de terceiros e limpeza estrita de nós one-shot.
  */
-export class ProceduralAudio {
+import type { IAudioSink } from './core/IAudioSink';
+
+export type { IAudioSink } from './core/IAudioSink';
+
+export class ProceduralAudio implements IAudioSink {
     private static readonly MASTER_GAIN_DEFAULT = 0.85;
     private static readonly SPLASH_BPM = 108;
     private static readonly SPLASH_STEP_SEC = 60 / ProceduralAudio.SPLASH_BPM / 4; // 16th note

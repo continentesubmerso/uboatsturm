@@ -5,6 +5,10 @@ import { Effects3D } from '../engine3d/Effects3D';
 import { Catalina3D } from '../entities/Catalina3D';
 import { Corvette3D } from '../entities/Corvette3D';
 import { NorthAtlanticMap3D } from '../entities/NorthAtlanticMap3D';
+import { resolveSubHullSeparation, type SeparationDeltaOut } from '../net/MultiplayerRules';
+import {
+    RemoteSubmarine3D
+} from '../entities/RemoteSubmarine3D';
 import { Submarine3D } from '../entities/Submarine3D';
 import { ShipHitResult, TargetShip3D } from '../entities/TargetShip3D';
 import {
@@ -16,10 +20,12 @@ import {
     FlakHitResult,
     HullImpactZone,
     KillWeaponKind,
+    SUB_FLAG_SPAWN_PROTECTED,
     SubmarineTelemetry3D,
     SubsystemId,
     SubsystemState
 } from '../GameTypes';
+import type { IAudioSink } from '../core/IAudioSink';
 import { GameplayAudioTelemetry, proceduralAudio } from '../ProceduralAudio';
 import { PatrolLogbookSystem, formatTonnage } from './PatrolLogbookSystem';
 import { computeTrueBearingDeg } from './TacticalSensorsSystem';
@@ -39,6 +45,7 @@ export class CombatAndAudioBridge {
     private readonly logbook: PatrolLogbookSystem;
     private readonly onCombatMessage: (msg: CombatMessage) => void;
     private readonly onCameraShake: (amount: number) => void;
+    private readonly audio: IAudioSink;
 
     private groundingDamageCooldown = 0;
     private corvetteSonarTimer = 2.8;
@@ -64,7 +71,8 @@ export class CombatAndAudioBridge {
         atlanticMap: NorthAtlanticMap3D,
         logbook: PatrolLogbookSystem,
         onCombatMessage: (msg: CombatMessage) => void,
-        onCameraShake: (amount: number) => void
+        onCameraShake: (amount: number) => void,
+        audio: IAudioSink = proceduralAudio
     ) {
         this.world3d = world3d;
         this.fx = fx;
@@ -72,6 +80,7 @@ export class CombatAndAudioBridge {
         this.logbook = logbook;
         this.onCombatMessage = onCombatMessage;
         this.onCameraShake = onCameraShake;
+        this.audio = audio;
     }
 
     public enforcePatrolCorridorAndCoasts(dt: number, submarine: Submarine3D): void {
@@ -130,8 +139,10 @@ export class CombatAndAudioBridge {
     public resolveVesselToSubCollisions(
         submarine: Submarine3D,
         freighters: readonly TargetShip3D[],
-        corvettes: readonly Corvette3D[]
+        corvettes: readonly Corvette3D[],
+        remoteSubmarines: readonly RemoteSubmarine3D[] = []
     ): void {
+        this.resolveRemoteSubCollisions(submarine, remoteSubmarines);
         if (submarine.depthM >= 11) {
             return;
         }
@@ -158,6 +169,98 @@ export class CombatAndAudioBridge {
                     cv.z,
                     Corvette3D.COLLISION_RADIUS + subRadius * 0.7
                 );
+            }
+        }
+    }
+
+    private readonly sepScratch: SeparationDeltaOut = { dx: 0, dz: 0, collided: false };
+
+    /** Colisão longitudinal 3×3 círculos (proa, centro, popa) entre cascos de submarinos. */
+    private resolveRemoteSubCollisions(
+        submarine: Submarine3D,
+        remoteSubmarines: readonly RemoteSubmarine3D[]
+    ): void {
+        for (let i = 0; i < remoteSubmarines.length; i++) {
+            const r = remoteSubmarines[i];
+            if (!r.active) continue;
+            if ((r.flags & SUB_FLAG_SPAWN_PROTECTED) !== 0) continue;
+            if (Math.abs(r.y - submarine.y) >= 4.5) continue;
+
+            const sep = resolveSubHullSeparation(
+                submarine.x,
+                submarine.z,
+                submarine.headingRad,
+                r.x,
+                r.z,
+                r.headingRad,
+                this.sepScratch
+            );
+            if (sep.collided) {
+                submarine.x += sep.dx * 0.65;
+                submarine.z += sep.dz * 0.65;
+            }
+        }
+    }
+
+    /**
+     * Reaproveita o pipeline de dano do Singleplayer para impactos confirmados pelo host
+     * vindos de outro submarino (`0 = TORPEDO`, `1 = GUN88`, `2 = FLAK20`).
+     */
+    public handleSubmarineWeaponHit(
+        submarine: Submarine3D,
+        weapon: number,
+        x: number,
+        z: number,
+        attackerCallsign: string
+    ): void {
+        const cfg = BALANCE_CONFIG.multiplayer.friendlyFire.weaponDamage;
+        if (weapon === 0) {
+            // TORPEDO: dano muito grave
+            this.fx.surfaceExplosion(x, z, 1.35);
+            this.audio.playExplosion(1.3, 0);
+            submarine.addDirectFlooding(cfg.torpedoFloodPct);
+            for (let i = 0; i < cfg.torpedoSubsystemHits; i++) {
+                this.applySystemicImpact(submarine, x, z, 'catalina', 'TORPEDO HIT', 2.2);
+            }
+            this.onCombatMessage({
+                title: `TORPEDO HIT BY ${attackerCallsign}!`,
+                color: CREW_DIALOGUE_COLORS.critical
+            });
+        } else if (weapon === 1) {
+            // 88mm SK C/35: dano grave
+            this.audio.playExplosion(0.95, 0);
+            const waveY = this.world3d.getWaveHeightAt(x, z);
+            this.fx.spawn('fire', {
+                x,
+                y: waveY + 1.0,
+                z,
+                vx: Phaser.Math.FloatBetween(-2.2, 2.2),
+                vy: Phaser.Math.FloatBetween(2.5, 5.5),
+                vz: Phaser.Math.FloatBetween(-2.2, 2.2),
+                gravity: -15,
+                life: 0.42,
+                s0: 0.48,
+                s1: 1.2,
+                a0: 0.95,
+                color: 0xffe6a3,
+                colorEnd: 0xd94e27
+            });
+            submarine.addDirectFlooding(cfg.gun88FloodPct);
+            this.applySystemicImpact(submarine, x, z, 'corvette', '88MM HIT', 0.95);
+            if (submarine.getExposedCrewCount() > 0 && Math.random() < cfg.gun88CrewCasualtyChance) {
+                this.inflictExposedCrewCasualty(submarine, x, z);
+            }
+            this.onCombatMessage({
+                title: `88MM HIT BY ${attackerCallsign}!`,
+                color: CREW_DIALOGUE_COLORS.critical
+            });
+        } else {
+            // 20mm FlaK: dano leve no casco + risco concentrado na tripulação exposta
+            this.audio.playFlakImpact();
+            this.onCameraShake(0.22);
+            submarine.addDirectFlooding(cfg.flak20FloodPct);
+            if (submarine.getExposedCrewCount() > 0 && Math.random() < cfg.flak20CrewCasualtyChance) {
+                this.inflictExposedCrewCasualty(submarine, x, z);
             }
         }
     }
@@ -309,8 +412,8 @@ export class CombatAndAudioBridge {
     ): void {
         const dist = Math.hypot(x - submarine.x, z - submarine.z);
         const damagePct = submarine.getAerialBombDamageAt(x, z);
-        proceduralAudio.playExplosion(damagePct > 0 ? 1.25 : 0.9, dist);
-        proceduralAudio.playWaterSplash(1.05, dist);
+        this.audio.playExplosion(damagePct > 0 ? 1.25 : 0.9, dist);
+        this.audio.playWaterSplash(1.05, dist);
         if (damagePct <= 0) {
             return;
         }
@@ -321,7 +424,7 @@ export class CombatAndAudioBridge {
     }
 
     public handleCatalinaFlakHit(result: FlakHitResult): void {
-        proceduralAudio.playFlakImpact();
+        this.audio.playFlakImpact();
         if (result === 'hit' && this.flakHitMessageCooldown <= 0) {
             this.flakHitMessageCooldown = 2.5;
             this.onCombatMessage({
@@ -340,8 +443,8 @@ export class CombatAndAudioBridge {
 
     public handleCatalinaShotDown(submarine: Submarine3D, x: number, z: number): void {
         const distance = Math.hypot(x - submarine.x, z - submarine.z);
-        proceduralAudio.playExplosion(1.3, distance);
-        proceduralAudio.playWaterSplash(1.2, distance);
+        this.audio.playExplosion(1.3, distance);
+        this.audio.playWaterSplash(1.2, distance);
         this.onCameraShake(0.72);
         const zone = this.atlanticMap.getZoneAt(x, z).id;
         const grt = this.logbook.recordCatalinaDowned(zone);

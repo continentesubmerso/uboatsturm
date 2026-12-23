@@ -15,8 +15,7 @@ import {
     LookoutSighting,
     PeriscopeTdcStatus,
     ScreenProjection,
-    SubmarineControllable,
-    SubmarineTelemetry3D
+    SubmarineControllable
 } from '../GameTypes';
 import { Submarine3D } from '../entities/Submarine3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
@@ -30,6 +29,11 @@ import { DepthLever } from '../ui/DepthLever';
 import { FireTorpedoButton } from '../ui/FireTorpedoButton';
 import { RudderLever } from '../ui/RudderLever';
 import { StatusPanels } from '../ui/StatusPanels';
+import { CrewDialogueRouter } from '../ui/CrewDialogueRouter';
+import { MainMenuOverlay } from '../ui/MainMenuOverlay';
+import { MultiplayerLobbyOverlay } from '../ui/MultiplayerLobbyOverlay';
+import { RemoteCallsignLabels } from '../ui/RemoteCallsignLabels';
+import { session } from '../net/SessionContext';
 import { ThrottleLever } from '../ui/ThrottleLever';
 import { HelpOverlay } from '../ui/HelpOverlay';
 import { GameOverOverlay } from '../ui/GameOverOverlay';
@@ -68,7 +72,11 @@ export class HudScene extends Phaser.Scene {
     private statusPanels!: StatusPanels;
 
     private throttleLever!: ThrottleLever;
+    private mainMenuOverlay!: MainMenuOverlay;
+    private lobbyOverlay!: MultiplayerLobbyOverlay;
+    private menuOpen = false;
     private helpOverlay!: HelpOverlay;
+    private remoteCallsignLabels!: RemoteCallsignLabels;
     private gameOverOverlay!: GameOverOverlay;
     private logbookOverlay!: LogbookOverlay;
     private logbookButtonBg!: Phaser.GameObjects.Graphics;
@@ -109,15 +117,7 @@ export class HudScene extends Phaser.Scene {
 
     private tdcLockLabel!: Phaser.GameObjects.Text;
     private readonly lookoutLabels: Phaser.GameObjects.Text[] = [];
-    private readonly hydrophoneContactIds: string[] = new Array(6).fill('');
-    private readonly hydrophoneContactSeen: boolean[] = new Array(6).fill(false);
-    private readonly hydrophoneApproachAnnounced: boolean[] = new Array(6).fill(false);
-    private lastPatrolBoundaryWarning = false;
-    private lastPeriscopeRising = false;
-    private lastPeriscopeWake = false;
-    private lastTdcLocked = false;
-    private lastLorientApproach = true;
-    private lastLorientDockPrompt = false;
+    private crewDialogueRouter!: CrewDialogueRouter;
 
     private alarmContainer!: Phaser.GameObjects.Container;
     private alarmBgGraphic!: Phaser.GameObjects.Graphics;
@@ -202,6 +202,8 @@ export class HudScene extends Phaser.Scene {
         // Bússola central; status e histórico de mensagens ocupam o canto superior esquerdo.
         this.compassBar = new CompassBar(this, width / 2, 24);
         this.statusPanels = new StatusPanels(this, width);
+        this.crewDialogueRouter = new CrewDialogueRouter(this.statusPanels);
+        this.remoteCallsignLabels = new RemoteCallsignLabels(this);
 
         // Apenas o alarme permanece centralizado.
         this.createCatalinaAlarmPill(width / 2, 66);
@@ -242,17 +244,85 @@ export class HudScene extends Phaser.Scene {
         this.muteButton = new MuteButton(this, width - 27, 70);
         this.versionBadge = new VersionBadge(this);
 
-        // Splash screen / mapa de teclas (H) — clique ou H libera o jogo
+        // Splash screen inicial (Singleplayer / Multiplayer / Controles) + mapa de teclas (H)
         this.helpOverlay = new HelpOverlay(this, () => this.closeHelp());
+        this.helpOverlay.setVisible(false);
+        this.helpOpen = false;
+
+        this.lobbyOverlay = new MultiplayerLobbyOverlay(this, {
+            onJoined: (slotId, isHost) => {
+                this.menuOpen = false;
+                this.mainMenuOverlay.setVisible(false);
+                const gameScene = this.scene.get('Game') as {
+                    startMultiplayerSession?: (slotId: number, isHost: boolean) => void;
+                };
+                gameScene.startMultiplayerSession?.(slotId, isHost);
+                proceduralAudio.stopSplashMusic();
+                proceduralAudio.setGameplayPaused(false);
+                this.scene.resume('Game');
+            },
+            onBack: () => {
+                this.mainMenuOverlay.setVisible(true);
+            },
+            onFallbackSingleplayer: () => {
+                session.mode = 'SINGLE';
+                session.mpMock = false;
+                this.menuOpen = false;
+                this.mainMenuOverlay.setVisible(false);
+                proceduralAudio.stopSplashMusic();
+                proceduralAudio.setGameplayPaused(false);
+                this.scene.resume('Game');
+            }
+        });
+
+        this.mainMenuOverlay = new MainMenuOverlay(this, {
+            onSingleplayer: () => {
+                session.mode = 'SINGLE';
+                session.mpMock = false;
+                this.menuOpen = false;
+                this.mainMenuOverlay.setVisible(false);
+                proceduralAudio.stopSplashMusic();
+                proceduralAudio.setGameplayPaused(false);
+                this.scene.resume('Game');
+            },
+            onMultiplayer: () => {
+                if (session.mpMock) {
+                    this.menuOpen = false;
+                    this.mainMenuOverlay.setVisible(false);
+                    const gameScene = this.scene.get('Game') as { activateMpMock?: () => void };
+                    gameScene.activateMpMock?.();
+                    proceduralAudio.stopSplashMusic();
+                    proceduralAudio.setGameplayPaused(false);
+                    this.scene.resume('Game');
+                    return;
+                }
+                this.mainMenuOverlay.setVisible(false);
+                this.lobbyOverlay.open();
+            },
+            onControls: () => {
+                this.mainMenuOverlay.setVisible(false);
+                this.helpOpen = true;
+                this.helpOverlay.setVisible(true);
+            }
+        });
+        this.menuOpen = true;
         this.gameOverShown = false;
         this.restarting = false;
         this.gameOverOverlay = new GameOverOverlay(this, () => {
+            if (session.mode === 'MULTI' && !session.mpMock) {
+                this.gameOverShown = false;
+                this.gameOverOverlay.hide();
+                const gameScene = this.scene.get('Game') as {
+                    respawnMultiplayer?: () => void;
+                };
+                gameScene.respawnMultiplayer?.();
+                return;
+            }
             if (this.restarting) return;
             this.restarting = true;
             this.gameOverOverlay.hide();
             this.scene.start('Game');
         });
-        this.helpOpen = true;
         this.helpButton = new HelpButton(
             this,
             width - (this.fullscreenButton.visible ? 107 : 67),
@@ -504,7 +574,9 @@ export class HudScene extends Phaser.Scene {
                 combatStatus?.shipsSunk ?? 0,
                 combatStatus?.tonnage ?? 0
             );
-            this.scene.pause('Game');
+            if (session.mode !== 'MULTI') {
+                this.scene.pause('Game');
+            }
         }
 
         this.updateDepthVisualFilter(width, height, t.depthState, combatStatus, dt);
@@ -516,6 +588,7 @@ export class HudScene extends Phaser.Scene {
         }
 
         if (combatStatus) {
+            this.remoteCallsignLabels.update(combatStatus.remoteSubs, t.depthState);
             if (t.depthState === 'SURFACE' && combatStatus.lookoutSightings.length > 0) {
                 this.drawLookoutVectorSignals(combatStatus.lookoutSightings, width, height);
             }
@@ -528,7 +601,7 @@ export class HudScene extends Phaser.Scene {
             if (combatStatus.lorient.resupplyActive) {
                 this.drawLorientResupplyBar(width, combatStatus.lorient.resupplyProgress);
             }
-            this.updateContinuousCrewDialogue(
+            this.crewDialogueRouter.update(
                 t.depthState,
                 t.periscopeExtension,
                 t.throttleStage,
@@ -591,6 +664,8 @@ export class HudScene extends Phaser.Scene {
 
         this.versionBadge.layout(width, height);
         this.helpOverlay.layout(width, height);
+        this.mainMenuOverlay.layout(width, height);
+        this.lobbyOverlay.layout(width, height);
     }
 
     private updateDepthVisualFilter(
@@ -1012,117 +1087,7 @@ export class HudScene extends Phaser.Scene {
         g.fillRoundedRect(x0, y0, barW * Phaser.Math.Clamp(progress, 0, 1), barH, 1.5);
     }
 
-    private updateContinuousCrewDialogue(
-        depthState: DepthState,
-        periscopeExtension: number,
-        throttleStage: SubmarineTelemetry3D['throttleStage'],
-        cs: CombatStatus
-    ): void {
-        if (cs.patrolBoundaryWarning && !this.lastPatrolBoundaryWarning) {
-            this.statusPanels.pushCrewMessage(
-                getCrewDialogue('patrolBoundary'),
-                CREW_DIALOGUE_COLORS.warning
-            );
-        }
-        this.lastPatrolBoundaryWarning = cs.patrolBoundaryWarning;
 
-        const periscopeRising = depthState === 'PERISCOPE' && periscopeExtension < 0.65;
-        if (periscopeRising && !this.lastPeriscopeRising) {
-            this.statusPanels.pushCrewMessage(
-                getCrewDialogue('periscopeRising'),
-                CREW_DIALOGUE_COLORS.acoustic
-            );
-        }
-        this.lastPeriscopeRising = periscopeRising;
-
-        const wakeVisible = depthState === 'PERISCOPE' && cs.tdc.wakeVisible;
-        if (wakeVisible && !this.lastPeriscopeWake) {
-            this.statusPanels.pushCrewMessage(
-                getCrewDialogue('periscopeWake'),
-                CREW_DIALOGUE_COLORS.warning
-            );
-        }
-        this.lastPeriscopeWake = wakeVisible;
-
-        const tdcLocked = cs.tdc.active && cs.tdc.isLocked;
-        if (tdcLocked && !this.lastTdcLocked) {
-            this.statusPanels.pushCrewMessage(
-                getCrewDialogue('tdcLocked'),
-                CREW_DIALOGUE_COLORS.success
-            );
-        }
-        this.lastTdcLocked = tdcLocked;
-
-        for (let i = 0; i < this.hydrophoneContactSeen.length; i++) {
-            this.hydrophoneContactSeen[i] = false;
-        }
-        for (let i = 0; i < cs.hydrophone.contacts.length; i++) {
-            const contact = cs.hydrophone.contacts[i];
-            let slot = -1;
-            for (let j = 0; j < this.hydrophoneContactIds.length; j++) {
-                if (this.hydrophoneContactIds[j] === contact.id) {
-                    slot = j;
-                    break;
-                }
-                if (slot < 0 && this.hydrophoneContactIds[j].length === 0) slot = j;
-            }
-            if (slot < 0) continue;
-
-            const isNew = this.hydrophoneContactIds[slot] !== contact.id;
-            if (isNew) {
-                this.hydrophoneContactIds[slot] = contact.id;
-                this.hydrophoneApproachAnnounced[slot] = false;
-                this.statusPanels.pushCrewMessage(
-                    getCrewDialogue(
-                        contact.kind === 'corvette'
-                            ? 'hydrophoneCorvette'
-                            : 'hydrophoneMerchant'
-                    ),
-                    CREW_DIALOGUE_COLORS.acoustic
-                );
-            }
-            if (
-                contact.closingLabel === 'APROXIMANDO' &&
-                !this.hydrophoneApproachAnnounced[slot]
-            ) {
-                this.statusPanels.pushCrewMessage(
-                    getCrewDialogue('hydrophoneClosing'),
-                    CREW_DIALOGUE_COLORS.acoustic
-                );
-                this.hydrophoneApproachAnnounced[slot] = true;
-            }
-            this.hydrophoneContactSeen[slot] = true;
-        }
-        for (let i = 0; i < this.hydrophoneContactIds.length; i++) {
-            if (!this.hydrophoneContactSeen[i]) {
-                this.hydrophoneContactIds[i] = '';
-                this.hydrophoneApproachAnnounced[i] = false;
-            }
-        }
-
-        const lorientApproach = cs.lorient.distanceM <= 650;
-        if (lorientApproach && !this.lastLorientApproach) {
-            this.statusPanels.pushCrewMessage(
-                getCrewDialogue('lorientApproach'),
-                CREW_DIALOGUE_COLORS.acoustic
-            );
-        }
-        this.lastLorientApproach = cs.lorient.distanceM <= 700;
-
-        const dockPrompt = cs.lorient.inDockRing &&
-            cs.lorient.needsResupply &&
-            !cs.lorient.resupplyActive;
-        if (dockPrompt && !this.lastLorientDockPrompt) {
-            const line = depthState !== 'SURFACE'
-                ? getCrewDialogue('lorientSurface')
-                : throttleStage !== 'STOPP' && throttleStage !== 'KF'
-                  ? getCrewDialogue('lorientSlow')
-                  : getCrewDialogue('lorientResupplying');
-            this.statusPanels.pushCrewMessage(line, CREW_DIALOGUE_COLORS.acoustic);
-        }
-        this.lastLorientDockPrompt = dockPrompt;
-
-    }
 
     private createCatalinaAlarmPill(x: number, y: number): void {
         this.alarmContainer = this.add.container(x, y);
@@ -1201,9 +1166,11 @@ export class HudScene extends Phaser.Scene {
         this.helpOpen = true;
         this.helpOverlay.setVisible(true);
         this.helpButton.setOpen(true);
-        this.scene.pause('Game');
-        proceduralAudio.setGameplayPaused(true);
-        proceduralAudio.startSplashMusic();
+        if (session.mode !== 'MULTI') {
+            this.scene.pause('Game');
+            proceduralAudio.setGameplayPaused(true);
+            proceduralAudio.startSplashMusic();
+        }
     }
 
     private closeHelp(): void {
@@ -1211,9 +1178,15 @@ export class HudScene extends Phaser.Scene {
         this.helpOpen = false;
         this.helpOverlay.setVisible(false);
         this.helpButton.setOpen(false);
-        proceduralAudio.stopSplashMusic();
-        proceduralAudio.setGameplayPaused(false);
-        this.scene.resume('Game');
+        if (this.menuOpen) {
+            this.mainMenuOverlay.setVisible(true);
+            return;
+        }
+        if (session.mode !== 'MULTI') {
+            proceduralAudio.stopSplashMusic();
+            proceduralAudio.setGameplayPaused(false);
+            this.scene.resume('Game');
+        }
     }
 
     private requestGunnerCameraMode(mode: GunnerCameraMode, emergencyExit = false): void {

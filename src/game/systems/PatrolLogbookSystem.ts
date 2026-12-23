@@ -39,6 +39,11 @@ function zoneToShortLabel(zone: AtlanticZoneId): string {
  * Sistema de Pontuação via Diário de Bordo (Kriegstagebuch) e Tonelagem Bruta (GRT).
  * Arquitetura Zero-GC com buffer circular fixo de 32 entradas pré-alocadas e persistência segura em localStorage.
  */
+export interface IStorage {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+}
+
 export class PatrolLogbookSystem {
     public static readonly MAX_LOG_ENTRIES = 32;
 
@@ -66,7 +71,10 @@ export class PatrolLogbookSystem {
     private readonly entries: PatrolLogEntry[] = [];
     private writeHead = 0;
 
-    constructor() {
+    private readonly storage?: IStorage;
+
+    constructor(storage?: IStorage) {
+        this.storage = storage;
         for (let i = 0; i < PatrolLogbookSystem.MAX_LOG_ENTRIES; i++) {
             this.entries.push({
                 used: false,
@@ -141,6 +149,14 @@ export class PatrolLogbookSystem {
         this.lastEventSummary = `+${formatTonnage(grt)} (ANTI-AIR)`;
         this.lastEventBannerTimer = 4.0;
         return grt;
+    }
+
+    public recordFriendlyFire(penaltyGrt: number, victimCallsign: string): void {
+        const amount = Math.max(0, Math.round(penaltyGrt));
+        this.patrolTonnage = Math.max(0, this.patrolTonnage - amount);
+        this.pushEntry('FF', `Friendly: ${victimCallsign}`, 'OTHER', -amount);
+        this.lastEventSummary = `-${formatTonnage(amount)} (FRIENDLY FIRE)`;
+        this.lastEventBannerTimer = 4.5;
     }
 
     public commitPatrolAtLorient(
@@ -282,7 +298,8 @@ export class PatrolLogbookSystem {
 
     private loadCareer(): void {
         try {
-            const raw = window.localStorage.getItem(STORAGE_KEY);
+            const store = this.storage ?? window.localStorage;
+            const raw = store.getItem(STORAGE_KEY);
             if (!raw) return;
             const parsed = JSON.parse(raw) as Partial<PersistedCareerState>;
             if (typeof parsed.patrolNumber === 'number' && parsed.patrolNumber >= 1) {
@@ -321,7 +338,8 @@ export class PatrolLogbookSystem {
                 careerCorvettesSunk: this.careerCorvettesSunk,
                 careerCatalinasDowned: this.careerCatalinasDowned
             };
-            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+            const store = this.storage ?? window.localStorage;
+            store.setItem(STORAGE_KEY, JSON.stringify(data));
         } catch {
             // Navegação privada ou quota excedida
         }

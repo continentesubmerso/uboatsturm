@@ -17,11 +17,16 @@
     "dev": "node log.js dev & vite --config vite/config.dev.mjs",
     "build": "node log.js build & vite build --config vite/config.prod.mjs",
     "dev-nolog": "vite --config vite/config.dev.mjs",
-    "build-nolog": "vite build --config vite/config.prod.mjs"
+    "build-nolog": "vite build --config vite/config.prod.mjs",
+    "build:server": "tsc -p tsconfig.server.json",
+    "mcp:uboat": "node dist/server/server/mcp/uboatMcpServer.js",
+    "cf:dev": "npx wrangler dev -c server/cloudflare/wrangler.toml",
+    "cf:deploy": "npx wrangler deploy -c server/cloudflare/wrangler.toml"
   },
   "devDependencies": {
     "typescript": "~5.7.2",
-    "vite": "^6.3.1"
+    "vite": "^6.3.1",
+    "ws": "^8.23.4"
   },
   "dependencies": {
     "phaser": "^4.2.1",

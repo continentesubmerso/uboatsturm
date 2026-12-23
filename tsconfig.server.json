@@ -1,0 +1,24 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "NodeNext",
+        "moduleResolution": "NodeNext",
+        "lib": ["ES2022"],
+        "outDir": "dist/server",
+        "rootDir": "src",
+        "strict": true,
+        "skipLibCheck": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true
+    },
+    "include": [
+        "src/server/RoomLogic.ts",
+        "src/server/mcp/BotClient.ts",
+        "src/server/mcp/uboatMcpServer.ts",
+        "src/game/net/protocol.ts",
+        "src/game/net/MultiplayerRules.ts",
+        "src/game/core/MathUtil.ts",
+        "src/game/engine3d/WaveField.ts",
+        "src/game/entities/AtlanticGeography.ts"
+    ]
+}

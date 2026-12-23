@@ -11,6 +11,9 @@ import {
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
 import { DeckGunSystem } from './DeckGunSystem';
 import { DeckCrewSystem } from './DeckCrewSystem';
+import { SubmarineDamageModel } from './SubmarineDamageModel';
+import { applyEmblemToAnchors } from '../config/emblemConfig';
+import { session } from '../net/SessionContext';
 import { buildTypeVIICSubmarine } from './SubmarineMeshBuilder';
 import {
     getStageDepthConfig,
@@ -143,6 +146,10 @@ export class Submarine3D implements SubmarineControllable {
     public readonly flakMountGroup!: Node3D;
     public readonly flakBarrelPivot!: Node3D;
     private readonly flakMuzzleFlashNode!: Node3D;
+    private readonly emblemPlatePort!: Node3D;
+    private readonly emblemPlateStbd!: Node3D;
+    private readonly emblemPrimsPort!: Node3D[];
+    private readonly emblemPrimsStbd!: Node3D[];
     private readonly crewSystem: DeckCrewSystem;
 
     // Comandos vindos das manetes (inicia em KF = 1/3)
@@ -166,27 +173,8 @@ export class Submarine3D implements SubmarineControllable {
     private batteryCriticalArmed = true;
     private emergencySurfacing = false;
     private crashDiving = false;
-    private readonly damage: DamageReport = {
-        dieselTanks: SubsystemState.OK,
-        fuelPct: 100,
-        hasFuelLeak: false,
-        batteryBanks: SubsystemState.OK,
-        pressureHull: SubsystemState.OK,
-        floodingPct: 0,
-        ballastHatch: SubsystemState.OK,
-        engines: SubsystemState.OK,
-        rudderPropellers: SubsystemState.OK,
-        rudderBiasDeg: 0,
-        periscope: SubsystemState.OK,
-        hydrophone: SubsystemState.OK,
-        torpedoTubes: SubsystemState.OK,
-        operationalTubes: 4,
-        deckGun88Mech: SubsystemState.OK,
-        flak20Mech: SubsystemState.OK,
-        activeRepairSubsystem: -1,
-        repairProgress01: 0,
-        isSinkingByFlooding: false
-    };
+    private readonly damageModel: SubmarineDamageModel;
+    private readonly damage: DamageReport;
     private repairDurationSec = 15;
     private repairElapsedSec = 0;
     private repairHalfAnnounced = false;
@@ -277,6 +265,26 @@ export class Submarine3D implements SubmarineControllable {
         this.fx = fx;
         this.x = x;
         this.z = z;
+        this.damageModel = new SubmarineDamageModel(
+            {
+                fx,
+                getPosition: () => ({ x: this.x, y: this.y, z: this.z }),
+                getDepthCommandM: () => this.depthCommandM,
+                setDepthCommandM: (meters) => {
+                    this.depthCommandM = meters;
+                },
+                cancelCrashDive: () => {
+                    this.crashDiving = false;
+                },
+                capBatteryPct: (maxPct) => {
+                    this.batteryPct = Math.min(this.batteryPct, maxPct);
+                },
+                onDepthCommandForced: (meters) => this.onDepthCommandForced?.(meters)
+            },
+            Submarine3D.PERISCOPE_DEPTH_M,
+            Submarine3D.DEEP_DEPTH_M
+        );
+        this.damage = this.damageModel.report;
 
         this.rootNode = world.addContainer(x, 0, z);
         this.rootNode.setScale(
@@ -303,6 +311,11 @@ export class Submarine3D implements SubmarineControllable {
         this.flakMountGroup = mesh.flakMountGroup;
         this.flakBarrelPivot = mesh.flakBarrelPivot;
         this.flakMuzzleFlashNode = mesh.flakMuzzleFlashNode;
+        this.emblemPlatePort = mesh.emblemPlatePort;
+        this.emblemPlateStbd = mesh.emblemPlateStbd;
+        this.emblemPrimsPort = mesh.emblemPrimsPort;
+        this.emblemPrimsStbd = mesh.emblemPrimsStbd;
+        this.applyEmblem(session.emblemId);
         this.crewSystem = new DeckCrewSystem({
             hullTiltNode: this.hullTiltNode,
             gunGroup: this.gunGroup,
@@ -1228,153 +1241,19 @@ export class Submarine3D implements SubmarineControllable {
         return this.damage;
     }
 
-    public applySubsystemDamage(
-        zone: HullImpactZone,
-        _source: 'corvette' | 'catalina' | 'grounding'
-    ): { subsystem: SubsystemId; newState: SubsystemState; secondaryFlood: boolean } {
-        this.fx.bubbleBurst(this.x, this.y, this.z, 22, 1.8);
-
-        const r = Math.random();
-        let sub: SubsystemId;
-        if (zone === HullImpactZone.BOW) {
-            sub = r < 0.48 ? SubsystemId.TORPEDO_TUBES : r < 0.8 ? SubsystemId.DECK_GUN_88 : SubsystemId.PRESSURE_HULL;
-        } else if (zone === HullImpactZone.TOWER) {
-            sub = r < 0.38 ? SubsystemId.PERISCOPE : r < 0.72 ? SubsystemId.FLAK_20 : SubsystemId.BALLAST_HATCH;
-        } else if (zone === HullImpactZone.AMIDSHIPS) {
-            sub =
-                r < 0.34
-                    ? SubsystemId.PRESSURE_HULL
-                    : r < 0.62
-                      ? SubsystemId.DIESEL_TANKS
-                      : r < 0.84
-                        ? SubsystemId.BATTERY_BANKS
-                        : SubsystemId.HYDROPHONE;
-        } else {
-            sub = r < 0.52 ? SubsystemId.ENGINES : r < 0.86 ? SubsystemId.RUDDER_PROPELLERS : SubsystemId.PRESSURE_HULL;
-        }
-
-        const prev = this.getSubsystemState(sub);
-        let secondaryFlood = false;
-        if (prev === SubsystemState.CRITICAL) {
-            const floodAdd = Phaser.Math.FloatBetween(
-                BALANCE_CONFIG.damage.repeatCriticalFloodMin,
-                BALANCE_CONFIG.damage.repeatCriticalFloodMax
-            );
-            this.damage.floodingPct = Math.min(100, this.damage.floodingPct + floodAdd);
-            secondaryFlood = true;
-            const adj: SubsystemId =
-                sub === SubsystemId.PRESSURE_HULL
-                    ? SubsystemId.DIESEL_TANKS
-                    : SubsystemId.PRESSURE_HULL;
-            if (this.getSubsystemState(adj) < SubsystemState.CRITICAL) {
-                this.setSubsystemState(adj, (this.getSubsystemState(adj) + 1) as SubsystemState);
-            }
-            return { subsystem: sub, newState: SubsystemState.CRITICAL, secondaryFlood };
-        }
-
-        const next = (prev + 1) as SubsystemState;
-        this.setSubsystemState(sub, next);
-        return { subsystem: sub, newState: next, secondaryFlood };
+    public addDirectFlooding(pct: number): void {
+        this.damageModel.addDirectFlooding(pct);
     }
 
-    private getSubsystemState(id: SubsystemId): SubsystemState {
-        switch (id) {
-            case SubsystemId.DIESEL_TANKS:
-                return this.damage.dieselTanks;
-            case SubsystemId.BATTERY_BANKS:
-                return this.damage.batteryBanks;
-            case SubsystemId.PRESSURE_HULL:
-                return this.damage.pressureHull;
-            case SubsystemId.BALLAST_HATCH:
-                return this.damage.ballastHatch;
-            case SubsystemId.ENGINES:
-                return this.damage.engines;
-            case SubsystemId.RUDDER_PROPELLERS:
-                return this.damage.rudderPropellers;
-            case SubsystemId.PERISCOPE:
-                return this.damage.periscope;
-            case SubsystemId.HYDROPHONE:
-                return this.damage.hydrophone;
-            case SubsystemId.TORPEDO_TUBES:
-                return this.damage.torpedoTubes;
-            case SubsystemId.DECK_GUN_88:
-                return this.damage.deckGun88Mech;
-            case SubsystemId.FLAK_20:
-                return this.damage.flak20Mech;
-        }
+    public applySubsystemDamage(
+        zone: HullImpactZone,
+        source: 'corvette' | 'catalina' | 'grounding'
+    ): { subsystem: SubsystemId; newState: SubsystemState; secondaryFlood: boolean } {
+        return this.damageModel.applySubsystemDamage(zone, source);
     }
 
     private setSubsystemState(id: SubsystemId, state: SubsystemState): void {
-        switch (id) {
-            case SubsystemId.DIESEL_TANKS:
-                this.damage.dieselTanks = state;
-                this.damage.hasFuelLeak = state >= SubsystemState.DAMAGED;
-                break;
-            case SubsystemId.BATTERY_BANKS:
-                this.damage.batteryBanks = state;
-                this.batteryPct = Math.min(
-                    this.batteryPct,
-                    BALANCE_CONFIG.damage.batteryCeilingPct[state]
-                );
-                break;
-            case SubsystemId.PRESSURE_HULL:
-                this.damage.pressureHull = state;
-                if (state >= SubsystemState.DAMAGED && this.depthCommandM >= Submarine3D.DEEP_DEPTH_M) {
-                    this.depthCommandM = Submarine3D.PERISCOPE_DEPTH_M;
-                    this.crashDiving = false;
-                    this.onDepthCommandForced?.(Submarine3D.PERISCOPE_DEPTH_M);
-                }
-                if (state === SubsystemState.CRITICAL && this.depthCommandM > 0) {
-                    this.depthCommandM = 0;
-                    this.crashDiving = false;
-                    this.onDepthCommandForced?.(0);
-                }
-                break;
-            case SubsystemId.BALLAST_HATCH:
-                this.damage.ballastHatch = state;
-                if (state >= SubsystemState.DAMAGED) {
-                    this.crashDiving = false;
-                }
-                break;
-            case SubsystemId.ENGINES:
-                this.damage.engines = state;
-                break;
-            case SubsystemId.RUDDER_PROPELLERS:
-                this.damage.rudderPropellers = state;
-                if (state === SubsystemState.OK) {
-                    this.damage.rudderBiasDeg = 0;
-                } else {
-                    const sign =
-                        this.damage.rudderBiasDeg !== 0
-                            ? Math.sign(this.damage.rudderBiasDeg)
-                            : Math.random() < 0.5
-                              ? -1
-                              : 1;
-                    this.damage.rudderBiasDeg =
-                        sign *
-                        (state === SubsystemState.DAMAGED
-                            ? BALANCE_CONFIG.damage.rudderDamagedBiasDeg
-                            : BALANCE_CONFIG.damage.rudderCriticalBiasDeg);
-                }
-                break;
-            case SubsystemId.PERISCOPE:
-                this.damage.periscope = state;
-                break;
-            case SubsystemId.HYDROPHONE:
-                this.damage.hydrophone = state;
-                break;
-            case SubsystemId.TORPEDO_TUBES:
-                this.damage.torpedoTubes = state;
-                this.damage.operationalTubes =
-                    state === SubsystemState.OK ? 4 : state === SubsystemState.DAMAGED ? 2 : 1;
-                break;
-            case SubsystemId.DECK_GUN_88:
-                this.damage.deckGun88Mech = state;
-                break;
-            case SubsystemId.FLAK_20:
-                this.damage.flak20Mech = state;
-                break;
-        }
+        this.damageModel.setSubsystemState(id, state);
     }
 
     public resetAfterCriticalDamage(): void {
@@ -1611,6 +1490,16 @@ export class Submarine3D implements SubmarineControllable {
     }
 
     /** Posição da proa no mundo (origem visual da linha de tiro). */
+    public applyEmblem(emblemId: number): void {
+        applyEmblemToAnchors(
+            this.emblemPlatePort,
+            this.emblemPlateStbd,
+            this.emblemPrimsPort,
+            this.emblemPrimsStbd,
+            emblemId
+        );
+    }
+
     public getBowWorld(): { x: number; y: number; z: number } {
         return this.localToWorld(0, 0, Submarine3D.BOW_Z);
     }
