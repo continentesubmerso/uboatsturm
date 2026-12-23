@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
+import { angleWrap, clamp, linear, shortestAngleBetween } from '../core/MathUtil';
 import { Effects3D } from '../engine3d/Effects3D';
 import {
     buildBox,
@@ -25,6 +26,7 @@ interface PooledCorvetteShell {
     z1: number;
     apexH: number;
     trailTimer: number;
+    visualOnly?: boolean;
 }
 
 export interface CorvetteTargetContext {
@@ -73,10 +75,24 @@ export class Corvette3D {
     public headingRad = 0;
     public speed = 6.72 * 1.15;
     public hp = Corvette3D.MAX_HP;
+    private replicaHasTarget = false;
+    private replicaTargetX = 0;
+    private replicaTargetZ = 0;
+    private replicaTargetHeadingRad = 0;
+    private replicaVx = 0;
+    private replicaVz = 0;
+    private replicaSinceSnapSec = 0;
     public state: ShipState = 'sunk';
     public readonly name = 'FLOWER CORVETTE';
     public readonly tonnage = 1450;
     public onGunFire?: (muzzleX: number, muzzleZ: number) => void;
+    public onShellFired?: (
+        muzzleX: number,
+        muzzleY: number,
+        muzzleZ: number,
+        bearingRad: number,
+        flightDist: number
+    ) => void;
 
     private readonly world: ArcadeWorld3D;
     private readonly fx: Effects3D;
@@ -335,6 +351,72 @@ export class Corvette3D {
         }
     }
 
+    public triggerReplicaSinking(wx: number, wz: number): void {
+        if (this.state === 'sinking' || this.state === 'sunk') return;
+        this.state = 'sinking';
+        this.hp = 0;
+        this.sinkDepth = 0;
+        this.replicaVx = 0;
+        this.replicaVz = 0;
+        this.rootNode.visible = !this.hiddenByDeepFog;
+        if (!this.hiddenByDeepFog) {
+            this.fx.surfaceExplosion(wx, wz, 1.3);
+        }
+    }
+
+    public applyReplicaState(
+        active: boolean,
+        state: ShipState,
+        x: number,
+        z: number,
+        headingRad: number,
+        hp: number
+    ): void {
+        if (!active) {
+            if (this.state === 'sinking') return;
+            this.state = 'sunk';
+            this.hp = 0;
+            this.replicaHasTarget = false;
+            this.replicaVx = 0;
+            this.replicaVz = 0;
+            this.rootNode.visible = false;
+            return;
+        }
+        if (state === 'sinking') {
+            this.triggerReplicaSinking(x, z);
+            return;
+        }
+        const shouldSnap =
+            !this.replicaHasTarget ||
+            this.state === 'sunk' ||
+            this.state === 'sinking' ||
+            Math.hypot(x - this.x, z - this.z) > 80;
+        this.state = state;
+        this.hp = hp;
+        if (shouldSnap) {
+            this.sinkDepth = 0;
+            this.y = 0;
+            this.tiltNode.rotationZ = 0;
+            this.x = x;
+            this.z = z;
+            this.headingRad = headingRad;
+            this.replicaVx = 0;
+            this.replicaVz = 0;
+            this.rootNode.setPosition(x, 0, z);
+            this.rootNode.rotationY = -headingRad;
+        } else {
+            const dtSnap = clamp(this.replicaSinceSnapSec, 0.08, 0.6);
+            this.replicaVx = (x - this.replicaTargetX) / dtSnap;
+            this.replicaVz = (z - this.replicaTargetZ) / dtSnap;
+        }
+        this.replicaTargetX = x;
+        this.replicaTargetZ = z;
+        this.replicaTargetHeadingRad = headingRad;
+        this.replicaSinceSnapSec = 0;
+        this.replicaHasTarget = true;
+        this.rootNode.visible = !this.hiddenByDeepFog && state !== 'sunk';
+    }
+
     public setHiddenInDeep(hidden: boolean): void {
         this.hiddenByDeepFog = hidden;
         this.rootNode.visible = this.state !== 'sunk' && !hidden;
@@ -553,6 +635,7 @@ export class Corvette3D {
 
         const flightDist = Math.hypot(targetX - muzzleX, targetZ - muzzleZ);
         slot.active = true;
+        slot.visualOnly = false;
         slot.age = 0;
         slot.flightTime = Math.max(0.45, flightDist / Corvette3D.SHELL_HORIZ_SPEED);
         slot.x0 = muzzleX;
@@ -566,6 +649,84 @@ export class Corvette3D {
         slot.node.setPosition(muzzleX, muzzleY, muzzleZ);
         slot.node.visible = !this.hiddenByDeepFog;
         this.onGunFire?.(muzzleX, muzzleZ);
+        this.onShellFired?.(
+            muzzleX,
+            muzzleY,
+            muzzleZ,
+            Math.atan2(targetX - muzzleX, -(targetZ - muzzleZ)),
+            flightDist
+        );
+    }
+
+    /** Spawna um projétil visual de canhão de corveta (sem dano local) no cliente réplica. */
+    public spawnVisualShell(
+        muzzleX: number,
+        muzzleY: number,
+        muzzleZ: number,
+        bearingRad: number,
+        flightDist: number
+    ): void {
+        let slot = this.shellPool.find((s) => !s.active);
+        if (!slot) slot = this.shellPool[0];
+        const safeDist = Math.max(10, flightDist);
+        const targetX = muzzleX + Math.sin(bearingRad) * safeDist;
+        const targetZ = muzzleZ - Math.cos(bearingRad) * safeDist;
+        slot.active = true;
+        slot.visualOnly = true;
+        slot.age = 0;
+        slot.flightTime = Math.max(0.45, safeDist / Corvette3D.SHELL_HORIZ_SPEED);
+        slot.x0 = muzzleX;
+        slot.y0 = muzzleY;
+        slot.z0 = muzzleZ;
+        slot.x1 = targetX;
+        slot.z1 = targetZ;
+        slot.apexH = 1.25 + safeDist * 0.025;
+        slot.trailTimer = 0;
+        slot.node.setPosition(muzzleX, muzzleY, muzzleZ);
+        slot.node.visible = !this.hiddenByDeepFog;
+    }
+
+    public updateVisualShells(dt: number): void {
+        this.updatePooledShells(dt);
+        if (this.state === 'sinking') {
+            this.sinkDepth += 3.2 * dt;
+            this.y = -this.sinkDepth;
+            this.tiltNode.rotationZ = linear(
+                this.tiltNode.rotationZ,
+                0.7,
+                1 - Math.exp(-0.7 * dt)
+            );
+            this.syncTransform();
+            if (this.sinkDepth > 32) {
+                this.state = 'sunk';
+                this.rootNode.visible = false;
+            }
+            return;
+        }
+        if (!this.replicaHasTarget || this.state === 'sunk') return;
+        this.replicaSinceSnapSec += dt;
+        const ext = Math.min(this.replicaSinceSnapSec, 0.30);
+        const goalX = this.replicaTargetX + this.replicaVx * ext;
+        const goalZ = this.replicaTargetZ + this.replicaVz * ext;
+        const alpha = 1 - Math.exp(-7.5 * dt);
+        this.x = linear(this.x, goalX, alpha);
+        this.z = linear(this.z, goalZ, alpha);
+        this.headingRad = angleWrap(
+            this.headingRad +
+                shortestAngleBetween(this.headingRad, this.replicaTargetHeadingRad) * alpha
+        );
+        this.rootNode.setPosition(this.x, 0, this.z);
+        this.rootNode.rotationY = -this.headingRad;
+        this.rootNode.visible = !this.hiddenByDeepFog;
+        if (!this.hiddenByDeepFog) {
+            const distCam = Math.hypot(
+                this.x - this.world.cameraEye.x,
+                this.z - this.world.cameraEye.z
+            );
+            if (distCam < 2400) {
+                this.emitWakeAndFunnelSmoke(dt, distCam);
+            }
+        }
     }
 
     private updatePooledShells(
@@ -619,7 +780,13 @@ export class Corvette3D {
             if (u >= 1) {
                 s.active = false;
                 s.node.visible = false;
-                onShellImpact?.(s.x1, s.z1);
+                if (s.visualOnly) {
+                    if (!this.hiddenByDeepFog) {
+                        this.fx.splash(s.x1, s.z1, 0.78);
+                    }
+                } else {
+                    onShellImpact?.(s.x1, s.z1);
+                }
             }
         }
     }
@@ -685,6 +852,20 @@ export class Corvette3D {
         }
 
         return this.applyHit(wx, wz, 1, 0.65);
+    }
+
+    public applyNetDamage(weapon: number, wx: number, wz: number): ShipHitResult {
+        if (!this.isAlive) {
+            return {
+                hit: false,
+                sunkNow: false,
+                remainingHp: this.hp,
+                maxHp: Corvette3D.MAX_HP,
+                shipName: this.name,
+                tonnage: this.tonnage
+            };
+        }
+        return this.applyHit(wx, wz, weapon === 0 ? 3 : 1, weapon === 0 ? 1.3 : 0.65);
     }
 
     private applyHit(wx: number, wz: number, dmg: number, blast: number): ShipHitResult {

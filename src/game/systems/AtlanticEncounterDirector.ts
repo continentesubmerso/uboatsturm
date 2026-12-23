@@ -7,6 +7,7 @@ import { NorthAtlanticMap3D } from '../entities/NorthAtlanticMap3D';
 import { Submarine3D } from '../entities/Submarine3D';
 import { TargetShip3D } from '../entities/TargetShip3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
+import { getCatalinaSlotForZone } from '../net/MultiplayerRules';
 import {
     CREW_DIALOGUE_COLORS,
     getCrewDialogue
@@ -19,7 +20,11 @@ import {
     LorientBaseStatus,
     SubmarineTelemetry3D
 } from '../GameTypes';
+import type { IAudioSink } from '../core/IAudioSink';
 import { proceduralAudio } from '../ProceduralAudio';
+import { LorientServiceSystem } from './LorientServiceSystem';
+import { PlayerAnchorRegistry } from './PlayerAnchorRegistry';
+import { idxToShipState, WorldSnapshotBuf } from './EncounterNetCodec';
 
 export type TrackableSurfaceVessel = TargetShip3D | Corvette3D;
 
@@ -31,6 +36,22 @@ export interface EncounterDirectorCallbacks {
     onCorvetteShellImpact: (x: number, z: number) => void;
     onStrafeCrewHit: (x: number, z: number) => boolean;
     onBombDetonated: (x: number, z: number) => void;
+    onCorvetteShellFired?: (
+        corvetteIdx: number,
+        muzzleX: number,
+        muzzleY: number,
+        muzzleZ: number,
+        bearingRad: number,
+        flightDist: number
+    ) => void;
+    onCatalinaBombReleased?: (
+        catalinaIdx: number,
+        x: number,
+        y: number,
+        z: number,
+        headingRad: number,
+        inheritSpeed: number
+    ) => void;
     onLorientResupplyComplete?: () => void;
 }
 
@@ -70,6 +91,11 @@ export class AtlanticEncounterDirector {
     private readonly atlanticMap: NorthAtlanticMap3D;
     private readonly submarine: Submarine3D;
     private readonly callbacks: EncounterDirectorCallbacks;
+    private readonly audio: IAudioSink;
+    private readonly lorientService: LorientServiceSystem;
+    public readonly anchorRegistry = new PlayerAnchorRegistry();
+    public replicaMode = false;
+    public localIsRenegade = false;
     private readonly boundCorvetteShellImpact: (x: number, z: number) => void;
 
     // Buffers pré-alocados (Zero-GC) para validação de formação de comboios e escoltas
@@ -122,20 +148,6 @@ export class AtlanticEncounterDirector {
         }
     ];
 
-    private resupplyActive = false;
-    private resupplyElapsedSec = 0;
-    private resupplyCompletedLatch = false;
-
-    private readonly lorientStatusBuffer: LorientBaseStatus = {
-        bearingDeg: 0,
-        distanceM: 0,
-        inSafeZone: false,
-        inDockRing: false,
-        resupplyActive: false,
-        resupplyProgress: 0,
-        needsResupply: false
-    };
-
     private readonly corvetteTargetCtx: CorvetteTargetContext = {
         x: 0,
         z: 0,
@@ -162,12 +174,20 @@ export class AtlanticEncounterDirector {
         fx: Effects3D,
         atlanticMap: NorthAtlanticMap3D,
         submarine: Submarine3D,
-        callbacks: EncounterDirectorCallbacks
+        callbacks: EncounterDirectorCallbacks,
+        audio: IAudioSink = proceduralAudio
     ) {
         this.world3d = world3d;
         this.atlanticMap = atlanticMap;
         this.submarine = submarine;
         this.callbacks = callbacks;
+        this.audio = audio;
+        this.lorientService = new LorientServiceSystem(
+            atlanticMap,
+            audio,
+            callbacks.onCombatMessage,
+            callbacks.onLorientResupplyComplete
+        );
         this.boundCorvetteShellImpact = (x, z) => this.callbacks.onCorvetteShellImpact(x, z);
 
         // Pool fixo de até 4 cargueiros simultâneos (suporta comboios 2..4 na Costa Americana)
@@ -176,7 +196,7 @@ export class AtlanticEncounterDirector {
             ship.hide();
             ship.onSecondaryExplosion = (wx, wz) => {
                 const dist = Math.hypot(wx - this.submarine.x, wz - this.submarine.z);
-                proceduralAudio.playExplosion(1.1, dist);
+                this.audio.playExplosion(1.1, dist);
             };
             this.freighters.push(ship);
             this.allShipTargets.push(ship);
@@ -188,7 +208,10 @@ export class AtlanticEncounterDirector {
             cv.deactivate();
             cv.onGunFire = (wx, wz) => {
                 const dist = Math.hypot(wx - this.submarine.x, wz - this.submarine.z);
-                proceduralAudio.playCannonFire(false, dist);
+                this.audio.playCannonFire(false, dist);
+            };
+            cv.onShellFired = (mx, my, mz, bearingRad, flightDist) => {
+                this.callbacks.onCorvetteShellFired?.(i, mx, my, mz, bearingRad, flightDist);
             };
             this.corvettes.push(cv);
             this.allShipTargets.push(cv);
@@ -199,7 +222,7 @@ export class AtlanticEncounterDirector {
             const cat = new Catalina3D(world3d, fx);
             cat.onAlarmTriggered = (_distanceM, lookoutRangeMult) => {
                 this.callbacks.onCameraShake(0.45);
-                proceduralAudio.playKlaxon();
+                this.audio.playKlaxon();
                 this.callbacks.onCombatMessage({
                     title: lookoutRangeMult >= 1
                         ? getCrewDialogue('catalinaSpotted2km')
@@ -217,15 +240,18 @@ export class AtlanticEncounterDirector {
             };
             cat.onStrafeBurst = (wx, wz) => {
                 const dist = Math.hypot(wx - this.submarine.x, wz - this.submarine.z);
-                proceduralAudio.playMachineGunBurst(dist);
+                this.audio.playMachineGunBurst(dist);
             };
             cat.onStrafeImpact = (x, z) => {
                 fx.strafingSplash(x, z);
                 const dist = Math.hypot(x - this.submarine.x, z - this.submarine.z);
-                proceduralAudio.playStrafeWaterSplash(dist);
+                this.audio.playStrafeWaterSplash(dist);
             };
             cat.onStrafeCrewHit = (x, z) => this.callbacks.onStrafeCrewHit(x, z);
             cat.onBombDetonated = (x, z) => this.callbacks.onBombDetonated(x, z);
+            cat.onBombReleased = (x, y, z, headingRad, inheritSpeed) => {
+                this.callbacks.onCatalinaBombReleased?.(i, x, y, z, headingRad, inheritSpeed);
+            };
             cat.onEvaded = () => {
                 this.callbacks.onCombatMessage({
                     title: getCrewDialogue('catalinaEvaded'),
@@ -245,7 +271,48 @@ export class AtlanticEncounterDirector {
     }
 
     public isResupplyActive(): boolean {
-        return this.resupplyActive;
+        return this.lorientService.isResupplyActive();
+    }
+
+    public getConvoysSunk(): number {
+        return this.convoysSunk;
+    }
+
+    public getEscalationTier(): number {
+        return this.escalationTier;
+    }
+
+    public applyWorldSnapshot(snap: WorldSnapshotBuf, isKeyframe: boolean): void {
+        for (let i = 0; i < this.freighters.length && i < snap.freighters.length; i++) {
+            const s = snap.freighters[i];
+            this.freighters[i].applyReplicaState(
+                s.active,
+                idxToShipState(s.stateIdx),
+                s.x,
+                s.z,
+                s.headingRad,
+                s.hp
+            );
+        }
+        for (let i = 0; i < this.corvettes.length && i < snap.corvettes.length; i++) {
+            const s = snap.corvettes[i];
+            this.corvettes[i].applyReplicaState(
+                s.active,
+                idxToShipState(s.stateIdx),
+                s.x,
+                s.z,
+                s.headingRad,
+                s.hp
+            );
+        }
+        for (let i = 0; i < this.catalinas.length && i < snap.catalinas.length; i++) {
+            const s = snap.catalinas[i];
+            this.catalinas[i].applyReplicaState(s.active, s.x, s.y, s.z, s.headingRad);
+        }
+        if (isKeyframe) {
+            this.convoysSunk = snap.convoysSunk;
+            this.escalationTier = snap.escalationTier;
+        }
     }
 
     public setHiddenInDeep(isDeep: boolean): void {
@@ -362,33 +429,7 @@ export class AtlanticEncounterDirector {
     }
 
     public buildLorientStatus(): LorientBaseStatus {
-        const dist = this.atlanticMap.getDistanceToLorient(this.submarine.x, this.submarine.z);
-        const brg = this.atlanticMap.getBearingToLorientDeg(this.submarine.x, this.submarine.z);
-        const inSafe = this.atlanticMap.isInsideLorientSafeZone(
-            this.submarine.x,
-            this.submarine.z
-        );
-        const inDock = this.atlanticMap.isInsideLorientDock(
-            this.submarine.x,
-            this.submarine.z
-        );
-        const prog = this.resupplyActive
-            ? Phaser.Math.Clamp(
-                  this.resupplyElapsedSec / BALANCE_CONFIG.lorient.resupplyDurationSec,
-                  0,
-                  1
-              )
-            : 0;
-
-        const out = this.lorientStatusBuffer;
-        out.bearingDeg = brg;
-        out.distanceM = dist;
-        out.inSafeZone = inSafe;
-        out.inDockRing = inDock;
-        out.resupplyActive = this.resupplyActive;
-        out.resupplyProgress = prog;
-        out.needsResupply = this.submarine.needsLorientResupply();
-        return out;
+        return this.lorientService.buildStatus(this.submarine, this.localIsRenegade);
     }
 
     public updateZoneAndDirector(
@@ -438,6 +479,18 @@ export class AtlanticEncounterDirector {
     }
 
     public updateEntities(dt: number, timeSec: number, subTel: SubmarineTelemetry3D): void {
+        if (this.replicaMode) {
+            for (let i = 0; i < this.freighters.length; i++) {
+                this.freighters[i].updateReplicaVisuals(dt);
+            }
+            for (let i = 0; i < this.corvettes.length; i++) {
+                this.corvettes[i].updateVisualShells(dt);
+            }
+            for (let i = 0; i < this.catalinas.length; i++) {
+                this.catalinas[i].updateVisualBombs(dt);
+            }
+            return;
+        }
         for (let i = 0; i < this.freighters.length; i++) {
             const ship = this.freighters[i];
             ship.update(dt, timeSec);
@@ -446,17 +499,16 @@ export class AtlanticEncounterDirector {
             }
         }
 
-        const subVelocity = this.submarine.getVelocityXZ();
-        const subInLorientSafe = this.atlanticMap.isInsideLorientSafeZone(
-            this.submarine.x,
-            this.submarine.z
-        );
+        const anchor = this.anchorRegistry.syncFromSubmarine(0, this.submarine, subTel);
+        const subInLorientSafe =
+            !this.localIsRenegade &&
+            this.atlanticMap.isInsideLorientSafeZone(anchor.x, anchor.z);
 
-        this.corvetteTargetCtx.x = this.submarine.x;
-        this.corvetteTargetCtx.z = this.submarine.z;
-        this.corvetteTargetCtx.vx = subVelocity.vx;
-        this.corvetteTargetCtx.vz = subVelocity.vz;
-        this.corvetteTargetCtx.depthState = subTel.depthState;
+        this.corvetteTargetCtx.x = anchor.x;
+        this.corvetteTargetCtx.z = anchor.z;
+        this.corvetteTargetCtx.vx = anchor.vx;
+        this.corvetteTargetCtx.vz = anchor.vz;
+        this.corvetteTargetCtx.depthState = anchor.depthState;
 
         for (let i = 0; i < this.corvettes.length; i++) {
             const cv = this.corvettes[i];
@@ -522,49 +574,7 @@ export class AtlanticEncounterDirector {
             }
         }
 
-        const inDock = this.atlanticMap.isInsideLorientDock(this.submarine.x, this.submarine.z);
-        if (!inDock) {
-            this.resupplyActive = false;
-            this.resupplyElapsedSec = 0;
-            this.resupplyCompletedLatch = false;
-            return;
-        }
-
-        const slowOrStoppedOnSurface =
-            subTel.depthState === 'SURFACE' &&
-            (subTel.throttleStage === 'STOPP' || subTel.throttleStage === 'KF');
-        const needsWork = this.submarine.needsLorientResupply();
-
-        if (!slowOrStoppedOnSurface) {
-            this.resupplyActive = false;
-            this.resupplyElapsedSec = 0;
-            return;
-        }
-
-        if (!this.resupplyActive && needsWork && !this.resupplyCompletedLatch) {
-            this.resupplyActive = true;
-            this.resupplyElapsedSec = 0;
-            this.callbacks.onCombatMessage({
-                title: getCrewDialogue('lorientResupplying'),
-                color: CREW_DIALOGUE_COLORS.acoustic
-            });
-        }
-
-        if (this.resupplyActive) {
-            this.resupplyElapsedSec += dt;
-            if (this.resupplyElapsedSec >= BALANCE_CONFIG.lorient.resupplyDurationSec) {
-                this.resupplyActive = false;
-                this.resupplyElapsedSec = BALANCE_CONFIG.lorient.resupplyDurationSec;
-                this.resupplyCompletedLatch = true;
-                this.callbacks.onLorientResupplyComplete?.();
-                this.submarine.completeLorientResupply();
-                proceduralAudio.playResupplyComplete();
-                this.callbacks.onCombatMessage({
-                    title: getCrewDialogue('lorientResupplyComplete'),
-                    color: CREW_DIALOGUE_COLORS.success
-                });
-            }
-        }
+        this.lorientService.update(dt, this.submarine, subTel, this.localIsRenegade);
     }
 
     private updateZoneEncounterDirector(
@@ -573,6 +583,9 @@ export class AtlanticEncounterDirector {
         shipsSunk: number,
         trackedVessel: TrackableSurfaceVessel | null
     ): void {
+        if (this.replicaMode) {
+            return;
+        }
         const despawnDistM = BALANCE_CONFIG.encounters.surfaceDespawnDistanceM;
 
         let activeFreighters = 0;
@@ -663,14 +676,20 @@ export class AtlanticEncounterDirector {
         }
 
         let activeCatalinas = 0;
-        let freeCatalinaSlot = -1;
         for (let i = 0; i < this.catalinas.length; i++) {
             if (this.catalinas[i].isInScene) {
                 activeCatalinas++;
-            } else if (freeCatalinaSlot < 0 && this.catalinaSlotCooldownSec[i] <= 0) {
-                freeCatalinaSlot = i;
             }
         }
+        // Cada slot de Catalina fica vinculado à sua zona geográfica (máx. 1 por área)
+        const zoneSlot = getCatalinaSlotForZone(zone);
+        const freeCatalinaSlot =
+            zoneSlot >= 0 &&
+            zoneSlot < this.catalinas.length &&
+            !this.catalinas[zoneSlot].isInScene &&
+            this.catalinaSlotCooldownSec[zoneSlot] <= 0
+                ? zoneSlot
+                : -1;
 
         const allowCatalina =
             (shipsSunk >= BALANCE_CONFIG.encounters.catalinaUnlockMerchantsSunk ||

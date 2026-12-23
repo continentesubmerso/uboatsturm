@@ -5,6 +5,7 @@ import {
     buildCylinderY,
     buildEllipticalHullZ
 } from '../engine3d/Geometry3D';
+import { MAX_EMBLEM_PRIMS } from '../config/emblemConfig';
 
 const DECK_GUN_MODEL_SCALE = 1.15;
 const GUN_MOUNT_Y = 1.52;
@@ -30,6 +31,12 @@ export interface SubmarineMeshRefs {
     flakMountGroup: Node3D;
     flakBarrelPivot: Node3D;
     flakMuzzleFlashNode: Node3D;
+    emblemAnchorPort: Node3D;
+    emblemAnchorStbd: Node3D;
+    emblemPlatePort: Node3D;
+    emblemPlateStbd: Node3D;
+    emblemPrimsPort: Node3D[];
+    emblemPrimsStbd: Node3D[];
 }
 
 export function buildTypeVIICSubmarine(
@@ -54,7 +61,13 @@ export function buildTypeVIICSubmarine(
         obsPeriscopeNode: assembler.obsPeriscopeNode,
         flakMountGroup: assembler.flakMountGroup,
         flakBarrelPivot: assembler.flakBarrelPivot,
-        flakMuzzleFlashNode: assembler.flakMuzzleFlashNode
+        flakMuzzleFlashNode: assembler.flakMuzzleFlashNode,
+        emblemAnchorPort: assembler.emblemAnchorPort,
+        emblemAnchorStbd: assembler.emblemAnchorStbd,
+        emblemPlatePort: assembler.emblemPlatePort,
+        emblemPlateStbd: assembler.emblemPlateStbd,
+        emblemPrimsPort: assembler.emblemPrimsPort,
+        emblemPrimsStbd: assembler.emblemPrimsStbd
     };
 }
 
@@ -77,6 +90,12 @@ class TypeVIICMeshAssembler {
     public flakMountGroup!: Node3D;
     public flakBarrelPivot!: Node3D;
     public flakMuzzleFlashNode!: Node3D;
+    public emblemAnchorPort!: Node3D;
+    public emblemAnchorStbd!: Node3D;
+    public emblemPlatePort!: Node3D;
+    public emblemPlateStbd!: Node3D;
+    public emblemPrimsPort: Node3D[] = [];
+    public emblemPrimsStbd: Node3D[] = [];
 
     public constructor(world: ArcadeWorld3D, hullTiltNode: Node3D) {
         this.world = world;
@@ -539,6 +558,36 @@ class TypeVIICMeshAssembler {
             this.flakBarrelPivot
         ]);
 
+        this.emblemAnchorPort = new Node3D(null)
+            .setPosition(-1.45, 3.0, 0.3)
+            .setRotation(0, -Math.PI * 0.5, 0);
+        this.emblemAnchorPort.maxDrawDist = 350;
+        this.emblemPlatePort = new Node3D('viic-unit-box', 0x5c6872).setScale(1.8, 1.3, 0.04);
+        this.emblemPlatePort.visible = false;
+        this.emblemAnchorPort.add(this.emblemPlatePort);
+        for (let i = 0; i < MAX_EMBLEM_PRIMS; i++) {
+            const p = new Node3D('viic-unit-box', 0xffffff);
+            p.visible = false;
+            p.unlit = true;
+            this.emblemPrimsPort.push(p);
+            this.emblemAnchorPort.add(p);
+        }
+
+        this.emblemAnchorStbd = new Node3D(null)
+            .setPosition(1.45, 3.0, 0.3)
+            .setRotation(0, Math.PI * 0.5, 0);
+        this.emblemAnchorStbd.maxDrawDist = 350;
+        this.emblemPlateStbd = new Node3D('viic-unit-box', 0x5c6872).setScale(1.8, 1.3, 0.04);
+        this.emblemPlateStbd.visible = false;
+        this.emblemAnchorStbd.add(this.emblemPlateStbd);
+        for (let i = 0; i < MAX_EMBLEM_PRIMS; i++) {
+            const p = new Node3D('viic-unit-box', 0xffffff);
+            p.visible = false;
+            p.unlit = true;
+            this.emblemPrimsStbd.push(p);
+            this.emblemAnchorStbd.add(p);
+        }
+
         towerGroup.add([
             new Node3D('viic-turm', 0x67747e),
             new Node3D('viic-bridge-collar', 0x73818c),
@@ -550,6 +599,8 @@ class TypeVIICMeshAssembler {
             new Node3D('viic-wintergarten-aft-rail', 0x73818c),
             new Node3D('viic-cyl-8', 0x0d1114).setPosition(0, 4.44, -0.8).setScale(0.54, 0.12, 0.54),
             new Node3D('viic-cyl-8', 0x3b454d).setPosition(0, 4.45, -2.0).setScale(0.28, 0.16, 0.28),
+            this.emblemAnchorPort,
+            this.emblemAnchorStbd,
             this.periscopeMastNode,
             this.obsPeriscopeNode,
             this.flakMountGroup

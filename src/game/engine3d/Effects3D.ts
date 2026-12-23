@@ -73,7 +73,21 @@ const rnd = Phaser.Math.FloatBetween;
  * Sistema de partículas 3D com pools fixos (zero alocação durante o jogo).
  * Cada partícula é um Node3D simples desenhado pelo ArcadeWorld3D.
  */
-export class Effects3D {
+export interface IEffects {
+    spawn(kind: FxKind, cfg: FxSpawnConfig): void;
+    update(dt: number): void;
+    explosion(x: number, y: number, z: number, power?: number): void;
+    surfaceExplosion(x: number, z: number, power?: number): void;
+    underwaterExplosion(x: number, y: number, z: number, power?: number): void;
+    splash(x: number, z: number, power?: number): void;
+    strafingSplash(x: number, z: number): void;
+    tallWaterSplash(x: number, z: number, power?: number): void;
+    aerialBombPlume(x: number, z: number, power?: number): void;
+    hullSparkHit(x: number, y: number, z: number, power?: number): void;
+    bubbleBurst(x: number, y: number, z: number, count: number, spread?: number): void;
+}
+
+export class Effects3D implements IEffects {
     private readonly world: ArcadeWorld3D;
     private readonly pools = new Map<FxKind, FxPool>();
 

@@ -14,6 +14,7 @@ export interface ShellTargetable {
 interface ActiveShell {
     node: Node3D;
     active: boolean;
+    visualOnly: boolean;
     age: number;
     flightTime: number;
     x0: number;
@@ -108,6 +109,7 @@ export class DeckGunSystem {
             this.pool.push({
                 node,
                 active: false,
+                visualOnly: false,
                 age: 0,
                 flightTime: 1,
                 x0: 0,
@@ -138,6 +140,7 @@ export class DeckGunSystem {
             DeckGunSystem.SHELL_SPEED * Math.sin(elevation)
         );
         slot.active = true;
+        slot.visualOnly = false;
         slot.age = 0;
         slot.flightTime = flightTime;
         slot.x0 = req.muzzleX;
@@ -150,6 +153,45 @@ export class DeckGunSystem {
 
         slot.node.visible = true;
         slot.node.setPosition(req.muzzleX, req.muzzleY, req.muzzleZ);
+    }
+
+    /** Dispara um projétil 88mm apenas visual (sem dano local) para jogadores remotos. */
+    public fireVisual(
+        muzzleX: number,
+        muzzleY: number,
+        muzzleZ: number,
+        bearingRad: number,
+        elevationRad: number
+    ): void {
+        let slot = this.pool.find((s) => !s.active);
+        if (!slot) {
+            slot = this.pool[0];
+        }
+
+        const elevation = Phaser.Math.Clamp(
+            elevationRad,
+            Phaser.Math.DegToRad(-30),
+            Phaser.Math.DegToRad(35)
+        );
+        const horizontalSpeed = DeckGunSystem.SHELL_SPEED * Math.cos(elevation);
+        const flightTime = DeckGunSystem.getFlightTime(
+            muzzleY,
+            DeckGunSystem.SHELL_SPEED * Math.sin(elevation)
+        );
+        slot.active = true;
+        slot.visualOnly = true;
+        slot.age = 0;
+        slot.flightTime = flightTime;
+        slot.x0 = muzzleX;
+        slot.y0 = muzzleY;
+        slot.z0 = muzzleZ;
+        slot.velocityX = Math.sin(bearingRad) * horizontalSpeed;
+        slot.velocityY = DeckGunSystem.SHELL_SPEED * Math.sin(elevation);
+        slot.velocityZ = -Math.cos(bearingRad) * horizontalSpeed;
+        slot.trailTimer = 0;
+
+        slot.node.visible = true;
+        slot.node.setPosition(muzzleX, muzzleY, muzzleZ);
     }
 
     public updateGunnerPreview(
@@ -326,6 +368,10 @@ export class DeckGunSystem {
             const waterY = this.world.getWaveHeightAt(x, z);
             if (y <= waterY || s.age >= s.flightTime) {
                 this.deactivate(s);
+                if (s.visualOnly) {
+                    this.fx.splash(x, z, 0.85);
+                    continue;
+                }
                 let hitShip = false;
                 for (let k = 0; k < targets.length; k++) {
                     const res = targets[k].testShellHit(x, z, 4.4);

@@ -1,0 +1,11 @@
+name = "uboatsturm-relay"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+[[durable_objects.bindings]]
+name = "LOBBY_DO"
+class_name = "LobbyDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LobbyDO"]

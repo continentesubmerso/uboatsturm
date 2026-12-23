@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
+import { angleWrap, clamp, linear, shortestAngleBetween } from '../core/MathUtil';
 import { Effects3D } from '../engine3d/Effects3D';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
 import {
@@ -78,6 +79,13 @@ export class TargetShip3D {
     public headingRad = 0;
     public speed = 4.32;
     public hp = TargetShip3D.MAX_HP;
+    private replicaHasTarget = false;
+    private replicaTargetX = 0;
+    private replicaTargetZ = 0;
+    private replicaTargetHeadingRad = 0;
+    private replicaVx = 0;
+    private replicaVz = 0;
+    private replicaSinceSnapSec = 0;
     public state: ShipState = 'sailing';
     public name = SHIP_PRESETS[0].name;
     public tonnage = SHIP_PRESETS[0].tonnage;
@@ -116,6 +124,19 @@ export class TargetShip3D {
     private secondaryBlastDone = false;
 
     private readonly fires: DamageFire[] = [];
+    private static readonly REPLICA_FIRE_OFFSETS: readonly { lx: number; ly: number; lz: number }[] = [
+        { lx: 0.0, ly: 4.2, lz: 8.0 },
+        { lx: -2.2, ly: 4.2, lz: -10.0 },
+        { lx: 2.1, ly: 4.2, lz: 20.0 },
+        { lx: -1.8, ly: 4.2, lz: -24.0 },
+        { lx: 1.5, ly: 4.2, lz: -2.0 }
+    ];
+    private readonly replicaFirePool: DamageFire[] = TargetShip3D.REPLICA_FIRE_OFFSETS.map((o) => ({
+        lx: o.lx,
+        ly: o.ly,
+        lz: o.lz,
+        timer: 0
+    }));
     private wakeTimer = 0;
     private funnelSmokeTimer = 0;
     private sinkBubbleTimer = 0;
@@ -233,6 +254,149 @@ export class TargetShip3D {
     }
 
     /** Oculta ou revela o modelo 3D na superfície quando o submarino entra/sai do estado DEEP. */
+    public triggerReplicaSinking(wx: number, wz: number): void {
+        if (this.state === 'sinking' || this.state === 'sunk') return;
+        this.state = 'sinking';
+        this.hp = 0;
+        this.sinkDepth = 0;
+        this.sinkElapsed = 0;
+        this.replicaVx = 0;
+        this.replicaVz = 0;
+        this.rootNode.visible = !this.hiddenByDeepFog;
+        if (!this.hiddenByDeepFog) {
+            this.fx.surfaceExplosion(wx, wz, 1.35);
+        }
+    }
+
+    public applyReplicaState(
+        active: boolean,
+        state: ShipState,
+        x: number,
+        z: number,
+        headingRad: number,
+        hp: number
+    ): void {
+        if (!active) {
+            if (this.state === 'sinking') return;
+            this.state = 'sunk';
+            this.hp = 0;
+            this.fires.length = 0;
+            this.replicaHasTarget = false;
+            this.replicaVx = 0;
+            this.replicaVz = 0;
+            this.rootNode.visible = false;
+            return;
+        }
+        if (state === 'sinking') {
+            this.triggerReplicaSinking(x, z);
+            return;
+        }
+        const prevState = this.state;
+        const prevHp = this.hp;
+        const shouldSnap =
+            !this.replicaHasTarget ||
+            this.state === 'sunk' ||
+            this.state === 'sinking' ||
+            Math.hypot(x - this.x, z - this.z) > 80;
+        this.state = state;
+        this.hp = hp;
+        if (shouldSnap) {
+            this.sinkDepth = 0;
+            this.sinkElapsed = 0;
+            this.y = 0;
+            this.listRad = 0;
+            this.pitchRad = 0;
+            this.fires.length = 0;
+            this.x = x;
+            this.z = z;
+            this.headingRad = headingRad;
+            this.replicaVx = 0;
+            this.replicaVz = 0;
+            this.rootNode.setPosition(x, 0, z);
+            this.rootNode.rotationY = -headingRad;
+        } else {
+            const dtSnap = clamp(this.replicaSinceSnapSec, 0.08, 0.6);
+            this.replicaVx = (x - this.replicaTargetX) / dtSnap;
+            this.replicaVz = (z - this.replicaTargetZ) / dtSnap;
+        }
+
+        if (state === 'sailing' || state === 'sunk') {
+            this.fires.length = 0;
+        } else if (state === 'damaged') {
+            const hpDropped = !shouldSnap && prevState !== 'sunk' && hp < prevHp;
+            const desiredFires =
+                this.fires.length === 0
+                    ? Math.max(1, Math.min(5, Math.ceil((TargetShip3D.MAX_HP - hp) * 0.85)))
+                    : Math.max(1, Math.min(5, this.fires.length + (hpDropped ? 1 : 0)));
+            while (this.fires.length < desiredFires) {
+                const f = this.replicaFirePool[this.fires.length];
+                f.timer = 0;
+                this.fires.push(f);
+            }
+            if (hpDropped && !this.hiddenByDeepFog) {
+                const distCam = Math.hypot(
+                    this.x - this.world.cameraEye.x,
+                    this.z - this.world.cameraEye.z
+                );
+                if (distCam <= 3800) {
+                    this.fx.surfaceExplosion(this.x, this.z, 0.65);
+                }
+            }
+        }
+
+        this.replicaTargetX = x;
+        this.replicaTargetZ = z;
+        this.replicaTargetHeadingRad = headingRad;
+        this.replicaSinceSnapSec = 0;
+        this.replicaHasTarget = true;
+        this.rootNode.visible = !this.hiddenByDeepFog && state !== 'sunk';
+    }
+
+    public updateReplicaVisuals(dt: number): void {
+        if (this.state === 'sinking') {
+            this.sinkElapsed += dt;
+            this.sinkDepth += 2.6 * dt;
+            this.y = -this.sinkDepth;
+            this.listRad = linear(
+                this.listRad,
+                0.55 * this.listSign,
+                1 - Math.exp(-0.9 * dt)
+            );
+            this.pitchRad = linear(this.pitchRad, 0.28, 1 - Math.exp(-0.8 * dt));
+            this.syncTransform();
+            if (this.sinkDepth > 30) {
+                this.state = 'sunk';
+                this.fires.length = 0;
+                this.rootNode.visible = false;
+            }
+            return;
+        }
+        if (!this.replicaHasTarget || this.state === 'sunk') return;
+        this.replicaSinceSnapSec += dt;
+        const ext = Math.min(this.replicaSinceSnapSec, 0.30);
+        const goalX = this.replicaTargetX + this.replicaVx * ext;
+        const goalZ = this.replicaTargetZ + this.replicaVz * ext;
+        const alpha = 1 - Math.exp(-7.5 * dt);
+        this.x = linear(this.x, goalX, alpha);
+        this.z = linear(this.z, goalZ, alpha);
+        this.headingRad = angleWrap(
+            this.headingRad +
+                shortestAngleBetween(this.headingRad, this.replicaTargetHeadingRad) * alpha
+        );
+        this.rootNode.setPosition(this.x, 0, this.z);
+        this.rootNode.rotationY = -this.headingRad;
+        this.rootNode.visible = !this.hiddenByDeepFog;
+        if (!this.hiddenByDeepFog) {
+            const distCam = Math.hypot(
+                this.x - this.world.cameraEye.x,
+                this.z - this.world.cameraEye.z
+            );
+            if (distCam <= 3800) {
+                this.emitSailingFx(dt, distCam);
+            }
+        }
+    }
+
     public setHiddenInDeep(hidden: boolean): void {
         this.hiddenByDeepFog = hidden;
         if (this.state === 'sunk') {
@@ -363,6 +527,27 @@ export class TargetShip3D {
         }
 
         return this.applyDamageAtWorld(wx, wz, lx, lz, TargetShip3D.SHELL_88_DAMAGE, 0.65);
+    }
+
+    public applyNetDamage(weapon: number, wx: number, wz: number): ShipHitResult {
+        if (!this.isAlive) {
+            return {
+                hit: false,
+                sunkNow: false,
+                remainingHp: this.hp,
+                maxHp: TargetShip3D.MAX_HP,
+                shipName: this.name,
+                tonnage: this.tonnage
+            };
+        }
+        return this.applyDamageAtWorld(
+            wx,
+            wz,
+            0,
+            0,
+            weapon === 0 ? TargetShip3D.TORPEDO_DAMAGE : TargetShip3D.SHELL_88_DAMAGE,
+            weapon === 0 ? 1.35 : 0.65
+        );
     }
 
     private applyDamageAtWorld(

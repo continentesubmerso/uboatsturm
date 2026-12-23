@@ -27,6 +27,7 @@ interface ActiveTorpedo {
     age: number;
     trailTimer: number;
     active: boolean;
+    visualOnly: boolean;
 }
 
 /**
@@ -70,7 +71,8 @@ export class TorpedoSystem {
                 speed: TorpedoSystem.CRUISE_SPEED,
                 age: 0,
                 trailTimer: 0,
-                active: false
+                active: false,
+                visualOnly: false
             });
         }
     }
@@ -82,11 +84,40 @@ export class TorpedoSystem {
         }
 
         slot.active = true;
+        slot.visualOnly = false;
         slot.x = req.x;
         slot.y = Math.min(req.y, -0.45);
         slot.z = req.z;
         slot.heading = req.heading;
         slot.speed = Math.max(16, req.speed + 11.2);
+        slot.age = 0;
+        slot.trailTimer = 0;
+
+        slot.root.visible = true;
+        slot.root.setPosition(slot.x, slot.y, slot.z);
+        slot.root.setRotation(0, -slot.heading, 0);
+    }
+
+    /** Lança um torpedo apenas visual (sem dano local) para jogadores remotos. */
+    public launchVisual(
+        x: number,
+        y: number,
+        z: number,
+        heading: number,
+        speed: number
+    ): void {
+        let slot = this.pool.find((t) => !t.active);
+        if (!slot) {
+            slot = this.pool.reduce((oldest, cur) => (cur.age > oldest.age ? cur : oldest), this.pool[0]);
+        }
+
+        slot.active = true;
+        slot.visualOnly = true;
+        slot.x = x;
+        slot.y = Math.min(y, -0.45);
+        slot.z = z;
+        slot.heading = heading;
+        slot.speed = Math.max(16, speed + 11.2);
         slot.age = 0;
         slot.trailTimer = 0;
 
@@ -174,15 +205,17 @@ export class TorpedoSystem {
                 }
             }
 
-            // 1. Checa impacto contra navios
+            // 1. Checa impacto contra navios (projéteis apenas visuais não aplicam dano local)
             let hitAnyShip = false;
-            for (let k = 0; k < targetList.length; k++) {
-                const hitRes = targetList[k].testTorpedoHit(t.x, t.y, t.z, 1.4);
-                if (hitRes.hit) {
-                    this.deactivate(t);
-                    onShipHit?.(hitRes, t.x, t.y, t.z);
-                    hitAnyShip = true;
-                    break;
+            if (!t.visualOnly) {
+                for (let k = 0; k < targetList.length; k++) {
+                    const hitRes = targetList[k].testTorpedoHit(t.x, t.y, t.z, 1.4);
+                    if (hitRes.hit) {
+                        this.deactivate(t);
+                        onShipHit?.(hitRes, t.x, t.y, t.z);
+                        hitAnyShip = true;
+                        break;
+                    }
                 }
             }
             if (hitAnyShip) continue;
@@ -196,7 +229,9 @@ export class TorpedoSystem {
                 if (dx * dx + dz * dz < r * r) {
                     this.fx.explosion(t.x, t.y, t.z, 0.7);
                     this.deactivate(t);
-                    onObstacleHit?.(t.x, t.y, t.z);
+                    if (!t.visualOnly) {
+                        onObstacleHit?.(t.x, t.y, t.z);
+                    }
                     break;
                 }
             }

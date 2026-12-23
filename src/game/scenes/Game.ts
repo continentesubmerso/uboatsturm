@@ -2,7 +2,6 @@ import Phaser from 'phaser';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
 import { CameraController } from '../engine3d/CameraController';
-import type { CameraThreatKind } from '../config/cameraConfig';
 import {
     CREW_DIALOGUE_COLORS,
     getCrewDialogue
@@ -10,28 +9,38 @@ import {
 import { Effects3D } from '../engine3d/Effects3D';
 import { buildBox } from '../engine3d/Geometry3D';
 import { Corvette3D } from '../entities/Corvette3D';
-import { DeckGunSystem } from '../entities/DeckGunSystem';
+import { DeckGunSystem, ShellTargetable } from '../entities/DeckGunSystem';
 import { FlakGunSystem } from '../entities/FlakGunSystem';
 import { NorthAtlanticMap3D } from '../entities/NorthAtlanticMap3D';
+import { RemoteSubmarine3D } from '../entities/RemoteSubmarine3D';
 import { Submarine3D } from '../entities/Submarine3D';
 import { ShipHitResult, TargetShip3D } from '../entities/TargetShip3D';
-import { TorpedoSystem } from '../entities/TorpedoSystem';
+import { TorpedoSystem, TorpedoTargetable } from '../entities/TorpedoSystem';
+import { netSession } from '../net/NetSession';
+import { computeMultiplayerSpawn, type SpawnPoseOut } from '../net/MultiplayerRules';
+import {
+    FIRE_WEAPON_CATALINA_BOMB,
+    FIRE_WEAPON_CORVETTE_SHELL,
+    FIRE_WEAPON_GUN88,
+    FIRE_WEAPON_TORPEDO
+} from '../net/protocol';
+import { session } from '../net/SessionContext';
 import {
     COMBAT_MESSAGE_EVENT,
     CAMERA_DIRECTOR_INPUT_EVENT,
-    CompassMarker,
     CombatMessage,
     CombatStatus,
     CombatStatusProvider,
     DEPTH_COMMAND_SYNC_EVENT,
     GUNNER_CAMERA_MODE_EVENT,
     GunnerCameraMode,
-    FlakHitResult,
-    ReticleTarget
+    FlakHitResult
 } from '../GameTypes';
 import { proceduralAudio } from '../ProceduralAudio';
 import { AtlanticEncounterDirector } from '../systems/AtlanticEncounterDirector';
 import { CombatAndAudioBridge } from '../systems/CombatAndAudioBridge';
+import { CombatStatusAssembler } from '../systems/CombatStatusAssembler';
+import { NetworkSyncSystem } from '../systems/NetworkSyncSystem';
 import { FireControlSystem } from '../systems/FireControlSystem';
 import { PatrolLogbookSystem, formatTonnage } from '../systems/PatrolLogbookSystem';
 import { TacticalSensorsSystem } from '../systems/TacticalSensorsSystem';
@@ -57,15 +66,22 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
     private sensors!: TacticalSensorsSystem;
     private combatBridge!: CombatAndAudioBridge;
     private logbook!: PatrolLogbookSystem;
-    private readonly corvetteCompassMarkers: CompassMarker[] = [
-        { id: '', kind: 'corvette', bearingDeg: 0, distanceM: 0, visible: false },
-        { id: '', kind: 'corvette', bearingDeg: 0, distanceM: 0, visible: false },
-        { id: '', kind: 'corvette', bearingDeg: 0, distanceM: 0, visible: false },
-        { id: '', kind: 'corvette', bearingDeg: 0, distanceM: 0, visible: false }
-    ];
+    private combatStatusAssembler!: CombatStatusAssembler;
+    private networkSync!: NetworkSyncSystem;
+    private readonly remoteSubmarines: RemoteSubmarine3D[] = [];
+    private readonly allWeaponTargets: Array<TorpedoTargetable & ShellTargetable> = [];
+    private mpMockActive = false;
+    private mpMockTimeSec = 0;
 
     private readonly boundEmitCombatMessage = (msg: CombatMessage): void => {
         this.events.emit(COMBAT_MESSAGE_EVENT, msg);
+    };
+    private bgWorker: Worker | null = null;
+    private bgWorkerUrl: string | null = null;
+    private bgFallbackTimer: number | null = null;
+    private bgLastTickMs = 0;
+    private readonly boundOnVisibilityChange = (): void => {
+        this.handleVisibilityChange();
     };
     private readonly boundAddCameraShake = (amount: number): void => {
         this.cameraController.addShake(amount);
@@ -80,6 +96,48 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         _hy: number,
         hz: number
     ): void => {
+        const remote = this.findRemoteSubAt(hx, hz);
+        if (remote) {
+            this.fx.surfaceExplosion(hx, hz, 1.0);
+            const dist = Math.hypot(hx - this.submarine.x, hz - this.submarine.z);
+            proceduralAudio.playExplosion(1.0, dist);
+            this.networkSync.submitFriendlyFireClaim(remote.slotId, 0, hx, hz, 45);
+            return;
+        }
+        if (session.mode === 'MULTI' && !session.isHost && !session.mpMock) {
+            let bestKind = -1;
+            let bestIdx = -1;
+            let bestDist = 100;
+            for (let i = 0; i < this.director.freighters.length; i++) {
+                const f = this.director.freighters[i];
+                if (f.state === 'sunk') continue;
+                const d = Math.hypot(f.x - hx, f.z - hz);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestKind = 0;
+                    bestIdx = i;
+                }
+            }
+            for (let i = 0; i < this.director.corvettes.length; i++) {
+                const cv = this.director.corvettes[i];
+                if (cv.state === 'sunk') continue;
+                const d = Math.hypot(cv.x - hx, cv.z - hz);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestKind = 1;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                this.fx.surfaceExplosion(hx, hz, 1.0);
+                proceduralAudio.playExplosion(
+                    1.0,
+                    Math.hypot(hx - this.submarine.x, hz - this.submarine.z)
+                );
+                netSession.sendHitClaim(bestKind, bestIdx, 0, hx, hz, 45);
+            }
+            return;
+        }
         this.combatBridge.handleShipHit(
             this.submarine,
             hitRes,
@@ -103,6 +161,48 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         hx: number,
         hz: number
     ): void => {
+        const remote = this.findRemoteSubAt(hx, hz);
+        if (remote) {
+            this.fx.surfaceExplosion(hx, hz, 0.7);
+            const dist = Math.hypot(hx - this.submarine.x, hz - this.submarine.z);
+            proceduralAudio.playExplosion(0.8, dist);
+            this.networkSync.submitFriendlyFireClaim(remote.slotId, 1, hx, hz, 22);
+            return;
+        }
+        if (session.mode === 'MULTI' && !session.isHost && !session.mpMock) {
+            let bestKind = -1;
+            let bestIdx = -1;
+            let bestDist = 100;
+            for (let i = 0; i < this.director.freighters.length; i++) {
+                const f = this.director.freighters[i];
+                if (f.state === 'sunk') continue;
+                const d = Math.hypot(f.x - hx, f.z - hz);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestKind = 0;
+                    bestIdx = i;
+                }
+            }
+            for (let i = 0; i < this.director.corvettes.length; i++) {
+                const cv = this.director.corvettes[i];
+                if (cv.state === 'sunk') continue;
+                const d = Math.hypot(cv.x - hx, cv.z - hz);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestKind = 1;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                this.fx.surfaceExplosion(hx, hz, 0.7);
+                proceduralAudio.playExplosion(
+                    0.8,
+                    Math.hypot(hx - this.submarine.x, hz - this.submarine.z)
+                );
+                netSession.sendHitClaim(bestKind, bestIdx, 1, hx, hz, 22);
+            }
+            return;
+        }
         this.combatBridge.handleShipHit(
             this.submarine,
             hitRes,
@@ -142,15 +242,35 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         _y: number,
         _z: number
     ): void => {
+        if (session.mode === 'MULTI' && !session.isHost && !session.mpMock) {
+            let bestIdx = -1;
+            let bestDist = 140;
+            for (let i = 0; i < this.director.catalinas.length; i++) {
+                const cat = this.director.catalinas[i];
+                if (!cat.isInScene) continue;
+                const d = Math.hypot(cat.x - _x, cat.z - _z);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                proceduralAudio.playFlakImpact();
+                netSession.sendHitClaim(3, bestIdx, 2, _x, _z, 1);
+            }
+            return;
+        }
         this.combatBridge.handleCatalinaFlakHit(result);
     };
-
-    private combatStatusBuffer!: CombatStatus;
-    private readonly reticleTargetBuffer: ReticleTarget = {
-        kind: 'merchant',
-        distanceMeters: 0,
-        bearingDeg: 0
+    private readonly boundFlakRemoteSubHit = (
+        remote: RemoteSubmarine3D,
+        x: number,
+        z: number
+    ): void => {
+        proceduralAudio.playFlakImpact();
+        this.networkSync.submitFriendlyFireClaim(remote.slotId, 2, x, z, 2);
     };
+
     private readonly gunnerPreviewPose = {
         muzzleX: 0,
         muzzleY: 0,
@@ -159,6 +279,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         targetZ: 0,
         elevationRad: 0
     };
+    private readonly spawnScratch: SpawnPoseOut = { x: 0, z: 0, headingRad: 0 };
 
     constructor() {
         super('Game');
@@ -185,15 +306,33 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.atlanticMap = new NorthAtlanticMap3D(this.world3d);
 
         // Submarino U-Boot Type VIIC iniciando próximo a Lorient (Bunkers Keroman), proa para Oeste
+        const initialSpawn = session.mpMock
+            ? BALANCE_CONFIG.multiplayer.spawnSlots[0]
+            : {
+                  x: BALANCE_CONFIG.encounters.lorientSpawnX,
+                  z: BALANCE_CONFIG.encounters.lorientSpawnZ,
+                  headingDeg: BALANCE_CONFIG.encounters.lorientSpawnHeadingDeg
+              };
         this.submarine = new Submarine3D(
             this.world3d,
             this.fx,
-            BALANCE_CONFIG.encounters.lorientSpawnX,
-            BALANCE_CONFIG.encounters.lorientSpawnZ
+            initialSpawn.x,
+            initialSpawn.z
         );
         this.submarine.headingRad = Phaser.Math.Angle.Wrap(
-            Phaser.Math.DegToRad(BALANCE_CONFIG.encounters.lorientSpawnHeadingDeg)
+            Phaser.Math.DegToRad(initialSpawn.headingDeg)
         );
+
+        // Pool fixo de até 4 U-Boots remotos (Zero-GC; ocultos no Singleplayer)
+        this.remoteSubmarines.length = 0;
+        for (let i = 0; i < BALANCE_CONFIG.multiplayer.maxPlayers - 1; i++) {
+            this.remoteSubmarines.push(new RemoteSubmarine3D(this.world3d, this.fx));
+        }
+        this.networkSync = new NetworkSyncSystem(this.remoteSubmarines);
+        this.networkSync.bind();
+        if (session.mpMock) {
+            this.activateMpMock();
+        }
 
         // Sistemas de armas (Torpedos + Canhão 88mm)
         this.torpedoes = new TorpedoSystem(this.world3d, this.fx);
@@ -232,12 +371,47 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
                 onCameraShake: this.boundAddCameraShake,
                 onResetFreighterSpot: (idx) => this.sensors.resetFreighterSpot(idx),
                 onResetCorvetteSpot: (idx) => this.sensors.resetCorvetteSpot(idx),
-                onCorvetteShellImpact: (x, z) =>
-                    this.combatBridge.handleCorvetteShellImpact(this.submarine, x, z),
-                onStrafeCrewHit: (x, z) =>
-                    this.combatBridge.inflictExposedCrewCasualty(this.submarine, x, z),
-                onBombDetonated: (x, z) =>
-                    this.combatBridge.handleAerialBombDetonated(this.submarine, x, z),
+                onCorvetteShellImpact: (x, z) => {
+                    this.combatBridge.handleCorvetteShellImpact(this.submarine, x, z);
+                    this.networkSync.notifyHostAiImpact('corvette_shell', x, z);
+                },
+                onStrafeCrewHit: (x, z) => {
+                    this.networkSync.notifyHostAiImpact('catalina_strafe', x, z);
+                    if (Math.hypot(x - this.submarine.x, z - this.submarine.z) <= 28) {
+                        return this.combatBridge.inflictExposedCrewCasualty(this.submarine, x, z);
+                    }
+                    return false;
+                },
+                onBombDetonated: (x, z) => {
+                    this.combatBridge.handleAerialBombDetonated(this.submarine, x, z);
+                    this.networkSync.notifyHostAiImpact('catalina_bomb', x, z);
+                },
+                onCorvetteShellFired: (corvetteIdx, mx, my, mz, bearingRad, flightDist) => {
+                    if (session.mode === 'MULTI' && session.isHost && !session.mpMock) {
+                        netSession.sendFire(
+                            FIRE_WEAPON_CORVETTE_SHELL,
+                            corvetteIdx,
+                            mx,
+                            my,
+                            mz,
+                            bearingRad,
+                            flightDist
+                        );
+                    }
+                },
+                onCatalinaBombReleased: (catalinaIdx, x, y, z, headingRad, inheritSpeed) => {
+                    if (session.mode === 'MULTI' && session.isHost && !session.mpMock) {
+                        netSession.sendFire(
+                            FIRE_WEAPON_CATALINA_BOMB,
+                            catalinaIdx,
+                            x,
+                            y,
+                            z,
+                            headingRad,
+                            inheritSpeed
+                        );
+                    }
+                },
                 onLorientResupplyComplete: () => {
                     const crewAlive = 6 - this.submarine.getLostCombatCrewCount();
                     const res = this.logbook.commitPatrolAtLorient(crewAlive, 6);
@@ -262,7 +436,31 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         }
 
         this.wireSubmarineCallbacks();
-        this.initCombatStatusBuffer();
+        this.allWeaponTargets.length = 0;
+        for (let i = 0; i < this.director.allShipTargets.length; i++) {
+            this.allWeaponTargets.push(this.director.allShipTargets[i]);
+        }
+        for (let i = 0; i < this.remoteSubmarines.length; i++) {
+            this.allWeaponTargets.push(this.remoteSubmarines[i]);
+        }
+        this.networkSync.setDirector(this.director, this.boundEmitCombatMessage, this.logbook);
+        this.networkSync.setCombatSystems(
+            this.torpedoes,
+            this.deckGun,
+            this.flakGun,
+            this.combatBridge
+        );
+        this.combatStatusAssembler = new CombatStatusAssembler({
+            world3d: this.world3d,
+            submarine: this.submarine,
+            remoteSubmarines: this.remoteSubmarines,
+            director: this.director,
+            fireControl: this.fireControl,
+            sensors: this.sensors,
+            cameraController: this.cameraController,
+            combatBridge: this.combatBridge,
+            logbook: this.logbook
+        });
 
         this.world3d.setSkyAnchor(this.submarine.x, this.submarine.z);
         this.world3d.setSkyAndCloudsVisible(true);
@@ -294,14 +492,181 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         };
         this.events.on(GUNNER_CAMERA_MODE_EVENT, onGunnerCameraMode);
         this.events.on(CAMERA_DIRECTOR_INPUT_EVENT, onCameraDirectorInput);
+        document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
         this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
             proceduralAudio.setGameplayActive(false);
             this.events.off(GUNNER_CAMERA_MODE_EVENT, onGunnerCameraMode);
             this.events.off(CAMERA_DIRECTOR_INPUT_EVENT, onCameraDirectorInput);
+            document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
+            this.stopBackgroundTicker();
             if (this.scene.isActive('HudScene')) {
                 this.scene.stop('HudScene');
             }
         });
+    }
+
+    private handleVisibilityChange(): void {
+        if (session.mode !== 'MULTI' || this.mpMockActive) {
+            this.stopBackgroundTicker();
+            return;
+        }
+        if (document.hidden) {
+            this.startBackgroundTicker();
+        } else {
+            this.stopBackgroundTicker();
+        }
+    }
+
+    private startBackgroundTicker(): void {
+        if (this.bgWorker || this.bgFallbackTimer !== null) return;
+        this.bgLastTickMs = performance.now();
+        try {
+            const blob = new Blob(
+                ['let t=setInterval(()=>postMessage(0),50);onmessage=()=>{clearInterval(t);};'],
+                { type: 'application/javascript' }
+            );
+            this.bgWorkerUrl = URL.createObjectURL(blob);
+            this.bgWorker = new Worker(this.bgWorkerUrl);
+            this.bgWorker.onmessage = () => this.stepBackgroundMultiplayer();
+        } catch {
+            this.bgFallbackTimer = window.setInterval(() => this.stepBackgroundMultiplayer(), 50);
+        }
+    }
+
+    private stopBackgroundTicker(): void {
+        if (this.bgWorker) {
+            this.bgWorker.terminate();
+            this.bgWorker = null;
+        }
+        if (this.bgWorkerUrl) {
+            URL.revokeObjectURL(this.bgWorkerUrl);
+            this.bgWorkerUrl = null;
+        }
+        if (this.bgFallbackTimer !== null) {
+            window.clearInterval(this.bgFallbackTimer);
+            this.bgFallbackTimer = null;
+        }
+    }
+
+    private stepBackgroundMultiplayer(): void {
+        if (!document.hidden || session.mode !== 'MULTI' || this.mpMockActive) {
+            this.stopBackgroundTicker();
+            return;
+        }
+        const now = performance.now();
+        let remainingMs = Math.min(now - this.bgLastTickMs, 200);
+        this.bgLastTickMs = now;
+        while (remainingMs >= 16) {
+            const stepMs = Math.min(remainingMs, 50);
+            remainingMs -= stepMs;
+            const dt = stepMs * 0.001;
+            const timeSec = now * 0.001;
+            this.submarine.update(stepMs);
+            this.combatBridge.enforcePatrolCorridorAndCoasts(dt, this.submarine);
+            const subTel = this.submarine.getTelemetry();
+            if (subTel.damage.isSinkingByFlooding) {
+                this.combatBridge.handleSubmarineLoss();
+            }
+            if (session.isHost) {
+                this.director.updateZoneAndDirector(
+                    dt,
+                    subTel,
+                    this.combatBridge.shipsSunk,
+                    this.fireControl.getTrackedVessel()
+                );
+                this.director.updateEntities(dt, timeSec, subTel);
+            }
+            this.networkSync.update(dt, this.submarine, subTel);
+        }
+    }
+
+    private findRemoteSubAt(hx: number, hz: number): RemoteSubmarine3D | null {
+        const hitR = 8.5 * Submarine3D.MODEL_SCALE + 4.0;
+        const hitRSq = hitR * hitR;
+        for (let i = 0; i < this.remoteSubmarines.length; i++) {
+            const r = this.remoteSubmarines[i];
+            if (!r.active) continue;
+            const dx = hx - r.x;
+            const dz = hz - r.z;
+            if (dx * dx + dz * dz <= hitRSq) return r;
+        }
+        return null;
+    }
+
+    public startMultiplayerSession(slotId: number, isHost: boolean): void {
+        session.mode = 'MULTI';
+        session.mpMock = false;
+        session.localSlot = slotId;
+        session.isHost = isHost;
+        this.mpMockActive = false;
+
+        const spawn = computeMultiplayerSpawn(slotId, this.remoteSubmarines, this.spawnScratch);
+        this.submarine.x = spawn.x;
+        this.submarine.z = spawn.z;
+        this.submarine.headingRad = Phaser.Math.Angle.Wrap(spawn.headingRad);
+        this.submarine.applyEmblem(session.emblemId);
+        this.director.replicaMode = !isHost;
+        this.networkSync.bind();
+    }
+
+    public respawnMultiplayer(): void {
+        const spawn = computeMultiplayerSpawn(
+            session.localSlot,
+            this.remoteSubmarines,
+            this.spawnScratch
+        );
+        this.networkSync.clearLocalRenegadeOnRespawn();
+        this.submarine.resetAfterCriticalDamage();
+        this.submarine.x = spawn.x;
+        this.submarine.z = spawn.z;
+        this.submarine.headingRad = Phaser.Math.Angle.Wrap(spawn.headingRad);
+    }
+
+    public activateMpMock(): void {
+        if (this.mpMockActive) return;
+        this.mpMockActive = true;
+        this.mpMockTimeSec = 0;
+        session.mode = 'MULTI';
+        session.mpMock = true;
+
+        const mockCalls = ['U47', 'U552', 'U99', 'U123'];
+        const mockEmblems = [2, 3, 5, 6];
+        const slots = BALANCE_CONFIG.multiplayer.spawnSlots;
+        for (let i = 0; i < this.remoteSubmarines.length; i++) {
+            const sub = this.remoteSubmarines[i];
+            const slot = slots[i + 1];
+            sub.setActive(true);
+            sub.applyMeta(i + 1, mockCalls[i], mockEmblems[i], 0);
+            sub.applyPose(
+                slot.x,
+                0,
+                slot.z,
+                Phaser.Math.DegToRad(slot.headingDeg),
+                'SURFACE',
+                0,
+                0
+            );
+        }
+    }
+
+    private updateMpMock(dt: number): void {
+        this.mpMockTimeSec += dt;
+        const slots = BALANCE_CONFIG.multiplayer.spawnSlots;
+        const orbitR = 32;
+        for (let i = 0; i < this.remoteSubmarines.length; i++) {
+            const sub = this.remoteSubmarines[i];
+            if (!sub.active) continue;
+            const slot = slots[i + 1];
+            const ang = this.mpMockTimeSec * (0.14 + i * 0.02) + i * 1.5;
+            const x = slot.x + Math.cos(ang) * orbitR;
+            const z = slot.z + Math.sin(ang) * orbitR;
+            const headingRad = ang + Math.PI * 0.5;
+            sub.throttleStage = 'HF';
+            sub.speedMps = 8;
+            sub.applyPose(x, 0, z, headingRad, 'SURFACE', 0, dt);
+            const distM = Math.hypot(x - this.submarine.x, z - this.submarine.z);
+            sub.updateVisuals(dt, distM, this.submarine.getTelemetry().depthState === 'DEEP');
+        }
     }
 
     public triggerCatalinaForTest(): void {
@@ -309,263 +674,17 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
     }
 
     public getCombatStatus(): CombatStatus {
-        const { width, height } = this.scale;
-        const subTel = this.submarine.getTelemetry();
-        const depthState = subTel.depthState;
-        this.logbook.fillSnapshot(this.combatStatusBuffer.score);
-        if (subTel.damage.isSinkingByFlooding) {
-            this.combatBridge.handleSubmarineLoss();
-        }
-
-        const primary = this.fireControl.selectPrimaryTarget(
-            this.submarine,
-            this.director.freighters,
-            this.director.corvettes
+        return this.combatStatusAssembler.assemble(
+            this.scale.width,
+            this.scale.height,
+            this.time.now
         );
-
-        const hydro = this.sensors.buildHydrophoneData(
-            width,
-            height,
-            this.time.now,
-            depthState,
-            subTel.headingDeg,
-            subTel.stageConfig.hydrophoneArcDeg,
-            subTel.stageConfig.hydrophoneRangeM,
-            this.submarine,
-            this.director.freighters,
-            this.director.corvettes
-        );
-        const catalinaStatus = this.director.getNearestCatalinaStatus(
-            this.submarine.x,
-            this.submarine.z
-        );
-        const lorientStatus = this.director.buildLorientStatus();
-        const compassMarkers = this.sensors.buildCompassMarkers(
-            depthState,
-            this.submarine,
-            this.director.freighters,
-            hydro.contacts,
-            this.director.catalinas,
-            lorientStatus
-        );
-        const tdcStatus = this.fireControl.buildTdcStatus(
-            depthState,
-            subTel,
-            this.submarine,
-            primary,
-            width,
-            height
-        );
-        const lookout = this.sensors.buildLookout360Data(
-            width,
-            height,
-            depthState,
-            this.submarine,
-            this.director.freighters,
-            this.director.corvettes
-        );
-        const nearestSurfaceDist =
-            depthState === 'SURFACE' && lookout.sightings.length > 0
-                ? lookout.sightings[0].distanceM
-                : 9999;
-        const targetDist = primary
-            ? Math.hypot(primary.x - this.submarine.x, primary.z - this.submarine.z)
-            : nearestSurfaceDist;
-        let threatKind: CameraThreatKind | null = null;
-        let threatId = '';
-        let threatBearingDeg = 0;
-        if (depthState === 'SURFACE') {
-            if (catalinaStatus.active) {
-                threatKind = 'CATALINA';
-                threatId = 'catalina';
-                threatBearingDeg = catalinaStatus.bearingDeg;
-            } else {
-                for (let i = 0; i < lookout.sightings.length; i++) {
-                    const sighting = lookout.sightings[i];
-                    if (sighting.kind !== 'corvette') continue;
-                    threatKind = 'CORVETTE';
-                    threatId = sighting.id;
-                    threatBearingDeg = sighting.bearingDeg;
-                    break;
-                }
-            }
-        }
-        this.cameraController.setThreatCandidate(threatKind, threatId, threatBearingDeg);
-        const activeLookoutCount = this.submarine.getActiveLookoutCount();
-        let corvetteMarkerIndex = 0;
-        if (depthState === 'SURFACE') {
-            for (let i = 0; i < lookout.sightings.length; i++) {
-                const sighting = lookout.sightings[i];
-                if (
-                    sighting.kind !== 'corvette' ||
-                    corvetteMarkerIndex >= this.corvetteCompassMarkers.length
-                ) {
-                    continue;
-                }
-                const marker = this.corvetteCompassMarkers[corvetteMarkerIndex++];
-                marker.id = sighting.id;
-                marker.bearingDeg = sighting.bearingDeg;
-                marker.distanceM = sighting.distanceM;
-                marker.visible = true;
-            }
-        }
-        for (let i = corvetteMarkerIndex; i < this.corvetteCompassMarkers.length; i++) {
-            this.corvetteCompassMarkers[i].visible = false;
-        }
-
-        const out = this.combatStatusBuffer;
-        out.targetName = primary?.name ?? '';
-        out.targetState = primary?.state ?? 'sunk';
-        out.targetDistance = targetDist;
-        out.targetHp = primary?.hp ?? 0;
-        out.targetMaxHp =
-            primary instanceof Corvette3D ? Corvette3D.MAX_HP : TargetShip3D.MAX_HP;
-        out.targetSpotted = this.sensors.isTargetSpotted();
-        out.lookoutNotice = lookout.notice;
-        out.lookoutSightings = lookout.sightings;
-        out.activeLookoutCount = activeLookoutCount;
-        out.solutionAvailable = this.fireControl.isSolutionAvailable();
-        out.hasSolution = this.fireControl.hasTorpedoSolution();
-        out.shipsSunk = this.combatBridge.shipsSunk;
-        out.tonnage = this.combatBridge.tonnage;
-        out.compassMarkers = compassMarkers;
-        out.corvetteMarkers = this.corvetteCompassMarkers;
-        out.hydrophone = hydro;
-        out.tdc = tdcStatus;
-        out.catalina = catalinaStatus;
-        out.zoneId = this.director.getZoneId();
-        out.zoneLabel = this.director.getZoneLabel();
-        out.patrolBoundaryWarning = this.combatBridge.patrolBoundaryWarning;
-        out.lorient = lorientStatus;
-        out.gunnerCameraMode = this.cameraController.mode;
-        out.gunnerBlend = this.cameraController.gunnerBlend;
-        const gunStatus = this.submarine.getDeckGunStatus();
-        const flakStatus = this.submarine.getFlakStatus();
-        const nearestCatalina = this.director.getNearestActiveCatalina(
-            this.submarine.x,
-            this.submarine.z
-        );
-        flakStatus.effectiveRangeM = this.computeFlakEffectiveRangeM(
-            flakStatus.actualElevationDeg,
-            nearestCatalina ? nearestCatalina.y : 28
-        );
-        flakStatus.targetRelativeBearingDeg = nearestCatalina
-            ? Phaser.Math.RadToDeg(
-                  Phaser.Math.Angle.Wrap(
-                      Math.atan2(
-                          nearestCatalina.x - this.submarine.x,
-                          -(nearestCatalina.z - this.submarine.z)
-                      ) - this.submarine.headingRad
-                  )
-              )
-            : Number.NaN;
-        out.canEnterGunnerCam = gunStatus.allowedByDepth && gunStatus.activeGunners > 0;
-        out.flakGun = flakStatus;
-        out.canEnterFlakCam = flakStatus.allowedByDepth && flakStatus.activeGunners > 0;
-        const catScreen = out.catalinaScreen;
-        if (nearestCatalina) {
-            const projected = this.world3d.projectToScreen(
-                nearestCatalina.x,
-                nearestCatalina.y + 2.4,
-                nearestCatalina.z,
-                width,
-                height
-            );
-            catScreen.x = projected.x;
-            catScreen.y = projected.y;
-            catScreen.visible = projected.visible;
-        } else {
-            catScreen.x = -9999;
-            catScreen.y = -9999;
-            catScreen.visible = false;
-        }
-        out.gunnerTargetBearingDeg = primary
-            ? Phaser.Math.RadToDeg(
-                  Phaser.Math.Angle.Wrap(
-                      Math.atan2(primary.x - this.submarine.x, -(primary.z - this.submarine.z)) -
-                          this.submarine.headingRad
-                  )
-              )
-            : Number.NaN;
-        out.reticleTarget = this.buildReticleTarget();
-        return out;
-    }
-
-    private computeFlakEffectiveRangeM(actualElevationDeg: number, targetY: number): number {
-        const deltaY = targetY - 4.3;
-        const elevRad = Phaser.Math.DegToRad(actualElevationDeg);
-        const v0 = BALANCE_CONFIG.submarine.flak20.muzzleSpeedMps;
-        const g = BALANCE_CONFIG.submarine.flak20.gravityMps2;
-        const vy = v0 * Math.sin(elevRad);
-        const disc = vy * vy - 2 * g * deltaY;
-        if (disc < 0) return -1;
-        const t = (vy - Math.sqrt(disc)) / g;
-        if (t <= 0) return -1;
-        const horiz = v0 * Math.cos(elevRad) * t;
-        return Math.hypot(horiz, deltaY);
-    }
-
-    private buildReticleTarget(): ReticleTarget | null {
-        if (this.cameraController.mode !== 'GUNNER_88') return null;
-
-        const eye = this.world3d.cameraEye;
-        const cameraTarget = this.world3d.cameraTarget;
-        const forwardX = cameraTarget.x - eye.x;
-        const forwardZ = cameraTarget.z - eye.z;
-        if (forwardX === 0 && forwardZ === 0) return null;
-        const forwardAngle = Math.atan2(forwardX, -forwardZ);
-        const maxAngularError = Phaser.Math.DegToRad(9);
-        let nearestError = maxAngularError;
-        let nearestDistance = 0;
-        let nearestBearing = 0;
-        let nearestKind: ReticleTarget['kind'] = 'merchant';
-        let found = false;
-
-        const targets = this.director.allShipTargets;
-        for (let i = 0; i < targets.length; i++) {
-            const target = targets[i];
-            if (target.state === 'sunk') continue;
-            const dx = target.x - eye.x;
-            const dz = target.z - eye.z;
-            const distance = Math.hypot(dx, dz);
-            if (distance <= 0) continue;
-            const targetAngle = Math.atan2(dx, -dz);
-            const relativeBearing = Phaser.Math.Angle.Wrap(targetAngle - forwardAngle);
-            const angularError = Math.abs(relativeBearing);
-            if (angularError > nearestError) continue;
-
-            nearestError = angularError;
-            nearestDistance = distance;
-            nearestBearing = Phaser.Math.RadToDeg(relativeBearing);
-            nearestKind = target instanceof Corvette3D ? 'corvette' : 'merchant';
-            found = true;
-        }
-
-        for (let i = 0; i < this.director.catalinas.length; i++) {
-            const cat = this.director.catalinas[i];
-            if (!cat.isInScene) continue;
-            const catStatus = cat.getStatus(this.submarine.x, this.submarine.z);
-            if (!catStatus.active || catStatus.distanceM <= 0) continue;
-            const targetAngle = Phaser.Math.DegToRad(catStatus.bearingDeg);
-            const relativeBearing = Phaser.Math.Angle.Wrap(targetAngle - forwardAngle);
-            const angularError = Math.abs(relativeBearing);
-            if (angularError <= nearestError) {
-                nearestError = angularError;
-                nearestDistance = catStatus.distanceM;
-                nearestBearing = Phaser.Math.RadToDeg(relativeBearing);
-                nearestKind = 'catalina';
-                found = true;
-            }
-        }
-
-        if (!found) return null;
-        this.reticleTargetBuffer.kind = nearestKind;
-        this.reticleTargetBuffer.distanceMeters = nearestDistance;
-        this.reticleTargetBuffer.bearingDeg = nearestBearing;
-        return this.reticleTargetBuffer;
     }
 
     public override update(time: number, delta: number): void {
+        if (!document.hidden && (this.bgWorker || this.bgFallbackTimer !== null)) {
+            this.stopBackgroundTicker();
+        }
         const dt = Math.min(delta / 1000, 0.05);
         const timeSec = time * 0.001;
 
@@ -574,7 +693,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
 
         const subTel = this.submarine.getTelemetry();
         const depthState = subTel.depthState;
-        this.logbook.fillSnapshot(this.combatStatusBuffer.score);
+        this.logbook.fillSnapshot(this.combatStatusAssembler.getBuffer().score);
         if (subTel.damage.isSinkingByFlooding) {
             this.combatBridge.handleSubmarineLoss();
         }
@@ -640,6 +759,12 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         // Atualiza entidades ativas (cargueiros, corvetas e PBY Catalina)
         this.director.updateEntities(dt, timeSec, subTel);
 
+        if (this.mpMockActive) {
+            this.updateMpMock(dt);
+        } else {
+            this.networkSync.update(dt, this.submarine, subTel);
+        }
+
         const flakStatus = this.submarine.getFlakStatus();
         const flakThirdPerson =
             this.cameraController.mode === 'ORBIT_3P' &&
@@ -657,14 +782,16 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             this.director.catalinas,
             this.submarine.x,
             this.submarine.z,
-            this.boundFlakHit
+            this.boundFlakHit,
+            this.remoteSubmarines,
+            this.boundFlakRemoteSubHit
         );
 
         // Atualiza torpedos, 88mm e 20mm usando pools fixos pré-alocados (Zero-GC)
         const coastalObstacles = this.atlanticMap.getProjectileObstacles();
         this.torpedoes.update(
             dt,
-            this.director.allShipTargets,
+            this.allWeaponTargets,
             coastalObstacles,
             isDeep,
             this.boundTorpedoHit,
@@ -672,7 +799,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         );
         this.deckGun.updateProjectiles(
             dt,
-            this.director.allShipTargets,
+            this.allWeaponTargets,
             coastalObstacles,
             this.boundDeckGunHit,
             this.boundDeckGunSplash,
@@ -682,7 +809,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.combatBridge.resolveVesselToSubCollisions(
             this.submarine,
             this.director.freighters,
-            this.director.corvettes
+            this.director.corvettes,
+            this.remoteSubmarines
         );
         this.atlanticMap.update(
             dt,
@@ -757,7 +885,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         let closestCorvetteDist = DeckGunSystem.MAX_RANGE;
         for (let i = 0; i < this.director.corvettes.length; i++) {
             const target = this.director.corvettes[i];
-            if (target.state === 'sunk') continue;
+            if (!target.isAlive) continue;
             const distance = Math.hypot(target.x - this.submarine.x, target.z - this.submarine.z);
             if (distance >= DeckGunSystem.MIN_RANGE && distance <= closestCorvetteDist) {
                 closestCorvette = target;
@@ -776,7 +904,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             let closestFreighterDist = DeckGunSystem.MAX_RANGE;
             for (let i = 0; i < this.director.freighters.length; i++) {
                 const target = this.director.freighters[i];
-                if (target.state === 'sunk') continue;
+                if (!target.isAlive) continue;
                 const distance = Math.hypot(target.x - this.submarine.x, target.z - this.submarine.z);
                 if (distance >= DeckGunSystem.MIN_RANGE && distance <= closestFreighterDist) {
                     closestFreighter = target;
@@ -798,12 +926,38 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.submarine.onTorpedoLaunch = (req) => {
             this.logbook.recordTorpedoFired();
             this.torpedoes.launch(req);
+            if (session.mode === 'MULTI' && !session.mpMock) {
+                netSession.sendFire(
+                    FIRE_WEAPON_TORPEDO,
+                    0xff,
+                    req.x,
+                    req.y,
+                    req.z,
+                    req.heading,
+                    req.speed
+                );
+            }
             this.cameraController.addShake(0.32);
             proceduralAudio.playTorpedoLaunch();
         };
         this.submarine.onDeckGunFire = (req) => {
             this.logbook.recordShell88Fired();
             this.deckGun.fire(req);
+            if (session.mode === 'MULTI' && !session.mpMock) {
+                const bearing = Math.atan2(
+                    req.targetX - req.muzzleX,
+                    -(req.targetZ - req.muzzleZ)
+                );
+                netSession.sendFire(
+                    FIRE_WEAPON_GUN88,
+                    0xff,
+                    req.muzzleX,
+                    req.muzzleY,
+                    req.muzzleZ,
+                    bearing,
+                    req.elevationRad
+                );
+            }
             this.cameraController.addShake(0.24);
             proceduralAudio.playCannonFire(true, 0);
         };
@@ -816,6 +970,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         };
         this.submarine.onFlakFire = (req) => {
             this.flakGun.fire(req);
+            this.networkSync.notifyLocalFlakShot(this.submarine);
             proceduralAudio.playFlak20Shot();
             this.cameraController.addShake(0.018);
         };
@@ -835,82 +990,5 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.submarine.onDepthCommandForced = (meters) => {
             this.events.emit(DEPTH_COMMAND_SYNC_EVENT, meters);
         };
-    }
-
-    private initCombatStatusBuffer(): void {
-        const subTel = this.submarine.getTelemetry();
-        this.combatStatusBuffer = {
-            targetName: '',
-            targetState: 'sunk',
-            targetDistance: 9999,
-            targetHp: 0,
-            targetMaxHp: TargetShip3D.MAX_HP,
-            targetSpotted: false,
-            lookoutNotice: '',
-            lookoutSightings: [],
-            activeLookoutCount: 0,
-            solutionAvailable: false,
-            hasSolution: false,
-            shipsSunk: 0,
-            tonnage: 0,
-            compassMarkers: [],
-            corvetteMarkers: this.corvetteCompassMarkers,
-            hydrophone: this.sensors.buildHydrophoneData(
-                1,
-                1,
-                0,
-                'SURFACE',
-                subTel.headingDeg,
-                10,
-                100,
-                this.submarine,
-                this.director.freighters,
-                this.director.corvettes
-            ),
-            tdc: this.fireControl.buildTdcStatus(
-                'SURFACE',
-                subTel,
-                this.submarine,
-                null,
-                1,
-                1
-            ),
-            catalina: this.director.getNearestCatalinaStatus(0, 0),
-            zoneId: 'MID_ATLANTIC',
-            zoneLabel: 'MID-ATLANTIC GAP',
-            patrolBoundaryWarning: false,
-            lorient: this.director.buildLorientStatus(),
-            gunnerCameraMode: 'ORBIT_3P',
-            gunnerBlend: 0,
-            canEnterGunnerCam: this.submarine.getDeckGunStatus().allowedByDepth,
-            canEnterFlakCam: this.submarine.getFlakStatus().allowedByDepth,
-            flakGun: this.submarine.getFlakStatus(),
-            catalinaScreen: { x: -9999, y: -9999, visible: false },
-            gunnerTargetBearingDeg: Number.NaN,
-            reticleTarget: null,
-            damage: this.submarine.getDamageReport(),
-            score: {
-                patrolNumber: 1,
-                patrolTonnage: 0,
-                careerTonnage: 0,
-                bestPatrolTonnage: 0,
-                patrolShipsSunk: 0,
-                patrolCorvettesSunk: 0,
-                patrolCatalinasDowned: 0,
-                careerShipsSunk: 0,
-                careerCorvettesSunk: 0,
-                careerCatalinasDowned: 0,
-                patrolTorpedoesFired: 0,
-                patrolTorpedoHits: 0,
-                patrolShells88Fired: 0,
-                patrolShells88Hits: 0,
-                rankTitle: 'Oberleutnant zur See',
-                lastEventBannerTimer: 0,
-                lastEventSummary: '',
-                logWriteHead: 0
-            },
-            logEntries: this.logbook.getEntries()
-        };
-        this.logbook.fillSnapshot(this.combatStatusBuffer.score);
     }
 }

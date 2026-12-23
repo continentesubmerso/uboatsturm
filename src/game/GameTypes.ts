@@ -341,6 +341,28 @@ export interface PatrolScoreSnapshot {
     logWriteHead: number;
 }
 
+export const SUB_FLAG_RENEGADE = 1 << 0;
+export const SUB_FLAG_HUNTED = 1 << 1;
+export const SUB_FLAG_HOST = 1 << 2;
+export const SUB_FLAG_PERISCOPE_RAISED = 1 << 6;
+export const SUB_FLAG_SPAWN_PROTECTED = 1 << 7;
+
+export interface RemoteSubLabel {
+    active: boolean;
+    slotId: number;
+    callsign: string;
+    x: number;
+    y: number;
+    z: number;
+    screenX: number;
+    screenY: number;
+    screenVisible: boolean;
+    distM: number;
+    depthState: DepthState;
+    flags: number;
+    metaVersion: number;
+}
+
 export interface CombatStatus {
     targetName: string;
     targetState: ShipState;
@@ -378,6 +400,7 @@ export interface CombatStatus {
     damage: DamageReport;
     score: PatrolScoreSnapshot;
     logEntries: readonly PatrolLogEntry[];
+    remoteSubs: RemoteSubLabel[];
 }
 
 export interface CombatStatusProvider {

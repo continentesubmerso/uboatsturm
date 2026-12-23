@@ -142,6 +142,29 @@ interface BalanceConfiguration {
         catalinaShotDownMinSec: number;
         catalinaShotDownMaxSec: number;
     };
+    /** Multiplayer coop settings and safe Lorient spawn slots (slots 0..4). */
+    multiplayer: {
+        maxPlayers: number;
+        spawnProtectionSec: number;
+        spawnClearanceRadiusM: number;
+        spawnSlots: ReadonlyArray<{ x: number; z: number; headingDeg: number }>;
+        friendlyFire: {
+            penaltyGrtPerHit: number;
+            decayIntervalSec: number;
+            renegadeThreshold: number;
+            huntedThreshold: number;
+            rehabilitatedPoints: number;
+            hitToleranceExtraM: number;
+            weaponDamage: {
+                torpedoFloodPct: number;
+                torpedoSubsystemHits: number;
+                gun88FloodPct: number;
+                gun88CrewCasualtyChance: number;
+                flak20FloodPct: number;
+                flak20CrewCasualtyChance: number;
+            };
+        };
+    };
 }
 
 /** Gameplay tuning values; structural geometry dimensions remain in their builders. */
@@ -313,5 +336,33 @@ export const BALANCE_CONFIG = {
         catalinaReengageAlignTolDeg: 5,
         catalinaShotDownMinSec: 300,
         catalinaShotDownMaxSec: 540
+    },
+    multiplayer: {
+        maxPlayers: 5,
+        spawnProtectionSec: 10,
+        spawnClearanceRadiusM: 60,
+        spawnSlots: [
+            { x: 1000, z: 450, headingDeg: 270 },
+            { x: 1040, z: 370, headingDeg: 270 },
+            { x: 1040, z: 530, headingDeg: 270 },
+            { x: 1080, z: 290, headingDeg: 270 },
+            { x: 1080, z: 610, headingDeg: 270 }
+        ],
+        friendlyFire: {
+            penaltyGrtPerHit: 500,
+            decayIntervalSec: 120,
+            renegadeThreshold: 6,
+            huntedThreshold: 10,
+            rehabilitatedPoints: 3,
+            hitToleranceExtraM: 4,
+            weaponDamage: {
+                torpedoFloodPct: 75,
+                torpedoSubsystemHits: 2,
+                gun88FloodPct: 22,
+                gun88CrewCasualtyChance: 0.42,
+                flak20FloodPct: 2,
+                flak20CrewCasualtyChance: 0.55
+            }
+        }
     }
 } as const satisfies BalanceConfiguration;

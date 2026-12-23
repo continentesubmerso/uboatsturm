@@ -4,10 +4,12 @@ import { Effects3D } from '../engine3d/Effects3D';
 import { buildBox } from '../engine3d/Geometry3D';
 import type { FlakFireRequest, FlakHitResult } from '../GameTypes';
 import { Catalina3D } from './Catalina3D';
+import type { RemoteSubmarine3D } from './RemoteSubmarine3D';
 
 interface FlakRound {
     node: Node3D;
     active: boolean;
+    visualOnly: boolean;
     age: number;
     distance: number;
     previousX: number;
@@ -60,6 +62,7 @@ export class FlakGunSystem {
             this.rounds.push({
                 node,
                 active: false,
+                visualOnly: false,
                 age: 0,
                 distance: 0,
                 previousX: 0,
@@ -79,6 +82,7 @@ export class FlakGunSystem {
         const round = this.rounds[this.nextRound];
         this.nextRound = (this.nextRound + 1) % this.rounds.length;
         round.active = true;
+        round.visualOnly = false;
         round.age = 0;
         round.distance = 0;
         round.x = request.x;
@@ -95,12 +99,43 @@ export class FlakGunSystem {
         this.setRoundRotation(round);
     }
 
+    /** Dispara um traçante 20mm apenas visual (sem dano local) para jogadores remotos. */
+    public fireVisual(
+        x: number,
+        y: number,
+        z: number,
+        dirX: number,
+        dirY: number,
+        dirZ: number
+    ): void {
+        const round = this.rounds[this.nextRound];
+        this.nextRound = (this.nextRound + 1) % this.rounds.length;
+        round.active = true;
+        round.visualOnly = true;
+        round.age = 0;
+        round.distance = 0;
+        round.x = x;
+        round.y = y;
+        round.z = z;
+        round.previousX = x;
+        round.previousY = y;
+        round.previousZ = z;
+        round.vx = dirX * BALANCE_CONFIG.submarine.flak20.muzzleSpeedMps;
+        round.vy = dirY * BALANCE_CONFIG.submarine.flak20.muzzleSpeedMps;
+        round.vz = dirZ * BALANCE_CONFIG.submarine.flak20.muzzleSpeedMps;
+        round.node.setPosition(round.x, round.y, round.z);
+        round.node.visible = true;
+        this.setRoundRotation(round);
+    }
+
     public update(
         dt: number,
         targets: readonly Catalina3D[],
         subX: number,
         subZ: number,
-        onHit: (result: FlakHitResult, x: number, y: number, z: number) => void
+        onHit: (result: FlakHitResult, x: number, y: number, z: number) => void,
+        remoteSubs?: readonly RemoteSubmarine3D[],
+        onRemoteSubHit?: (remote: RemoteSubmarine3D, x: number, z: number) => void
     ): void {
         if (dt <= 0) return;
         const steps = Math.max(1, Math.ceil(dt / FlakGunSystem.SUBSTEP_SEC));
@@ -128,22 +163,24 @@ export class FlakGunSystem {
                 );
 
                 let hit: FlakHitResult | null = null;
-                for (let t = 0; t < targets.length; t++) {
-                    const target = targets[t];
-                    if (!target.isInScene) continue;
-                    hit = target.testFlakSegmentHit(
-                        round.previousX,
-                        round.previousY,
-                        round.previousZ,
-                        round.x,
-                        round.y,
-                        round.z,
-                        FlakGunSystem.PROJECTILE_RADIUS,
-                        subX,
-                        subZ,
-                        this.hitPosition
-                    );
-                    if (hit) break;
+                if (!round.visualOnly) {
+                    for (let t = 0; t < targets.length; t++) {
+                        const target = targets[t];
+                        if (!target.isInScene) continue;
+                        hit = target.testFlakSegmentHit(
+                            round.previousX,
+                            round.previousY,
+                            round.previousZ,
+                            round.x,
+                            round.y,
+                            round.z,
+                            FlakGunSystem.PROJECTILE_RADIUS,
+                            subX,
+                            subZ,
+                            this.hitPosition
+                        );
+                        if (hit) break;
+                    }
                 }
                 if (hit) {
                     round.active = false;
@@ -155,6 +192,21 @@ export class FlakGunSystem {
                         this.hitPosition.z
                     );
                     break;
+                }
+
+                if (!round.visualOnly && remoteSubs && onRemoteSubHit) {
+                    let hitRemote = false;
+                    for (let r = 0; r < remoteSubs.length; r++) {
+                        const sub = remoteSubs[r];
+                        if (sub.testFlakPointHit(round.x, round.y, round.z)) {
+                            round.active = false;
+                            round.node.visible = false;
+                            onRemoteSubHit(sub, round.x, round.z);
+                            hitRemote = true;
+                            break;
+                        }
+                    }
+                    if (hitRemote) break;
                 }
 
                 const waterY =
