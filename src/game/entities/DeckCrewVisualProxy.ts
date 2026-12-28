@@ -1,31 +1,37 @@
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import { linear } from '../core/MathUtil';
 import { Node3D } from '../engine3d/ArcadeWorld3D';
-import { DepthState } from '../GameTypes';
+import { CrewStationId, CrewStationStatus, DepthState } from '../GameTypes';
 import {
     CREW_ANIM_MANNED,
     CREW_ANIM_MANNING,
     CREW_ANIM_RETRACTING,
     CREW_ANIM_SUBMERGED
 } from '../net/protocol';
+import { buildDeckCrewRig, CREW_SCALE } from './DeckCrewSystem';
+
+type CrewRole = CrewStationStatus['role'];
 
 interface ProxyMember {
     root: Node3D;
-    torso: Node3D;
+    upperBody: Node3D;
     homeParent: Node3D;
     stationX: number;
     stationY: number;
     stationZ: number;
+    stationYaw: number;
+    homeScale: number;
     kind: 'lookout' | 'gun88' | 'flak20';
     staggerIdx: number;
 }
 
 const MAX_CREW_DRAW_DIST_M = 300;
 const HATCH_Z = -0.3;
+const DECK_GUN_MODEL_SCALE = 1.15;
 
 /**
  * Proxy visual leve (Zero-GC) da tripulação externa (2+2+2) para U-Boots remotos.
- * Sem lógica de combate, sem baixas locais e com culling rígido em `<= 300 m` / `DEEP`.
+ * Reutiliza `buildDeckCrewRig` de `DeckCrewSystem` com culling rígido em `<= 300 m` / `DEEP`.
  */
 export class DeckCrewVisualProxy {
     private readonly members: ProxyMember[] = [];
@@ -53,35 +59,47 @@ export class DeckCrewVisualProxy {
         this.flakMuzzleFlashNode = flakMuzzleFlashNode;
 
         const defs: ReadonlyArray<
-            readonly [Node3D, number, number, number, number, 'lookout' | 'gun88' | 'flak20', number]
+            readonly [
+                CrewStationId,
+                CrewRole,
+                number,
+                Node3D,
+                number,
+                number,
+                number,
+                number,
+                number,
+                number,
+                'lookout' | 'gun88' | 'flak20',
+                number
+            ]
         > = [
-            [hullTiltNode, -0.55, 4.32, -0.45, 0x3b4d5c, 'lookout', 0],
-            [hullTiltNode, 0.55, 4.32, 0.35, 0x3b4d5c, 'lookout', 1],
-            [gunGroup, -0.9, 0.03, 0.0, 0x4b5c49, 'gun88', 2],
-            [gunGroup, 0.9, 0.03, 0.4, 0x4b5c49, 'gun88', 3],
-            [flakMountGroup, -0.52, -0.2, -0.32, 0x46525c, 'flak20', 4],
-            [flakMountGroup, 0.56, -0.2, 0.42, 0x46525c, 'flak20', 5]
+            ['lookout_port', 'lookout', 0, hullTiltNode, -0.55, 4.32, -0.45, 0.35, CREW_SCALE, 2.15, 'lookout', 0],
+            ['lookout_starboard', 'lookout', 1, hullTiltNode, 0.55, 4.32, 0.35, -2.35, CREW_SCALE, 2.15, 'lookout', 1],
+            ['gunner_pointer', 'gunner', 0, gunGroup, -0.68, 0, 0.16, -0.58, CREW_SCALE / DECK_GUN_MODEL_SCALE, 1.38, 'gun88', 2],
+            ['gunner_loader', 'gunner', 1, gunGroup, 0.28, 0, 0.94, 0.22, CREW_SCALE / DECK_GUN_MODEL_SCALE, 1.32, 'gun88', 3],
+            ['flak_gunner', 'flak', 0, flakMountGroup, -0.06, -0.36, -0.88, Math.PI, CREW_SCALE, 1.42, 'flak20', 4],
+            ['flak_loader', 'flak', 1, flakMountGroup, 0.78, -0.36, -0.35, 2.0, CREW_SCALE, 1.42, 'flak20', 5]
         ];
 
         for (let i = 0; i < defs.length; i++) {
-            const [homeParent, x, y, z, col, kind, staggerIdx] = defs[i];
-            const root = new Node3D(null).setPosition(x, y, z);
-            root.maxDrawDist = MAX_CREW_DRAW_DIST_M;
-            const torso = new Node3D('viic-unit-box', col)
-                .setPosition(0, 0.85, 0)
-                .setScale(0.42, 0.9, 0.28);
-            const head = new Node3D('viic-unit-box', 0xe2c4a8)
-                .setPosition(0, 1.48, 0)
-                .setScale(0.28, 0.28, 0.28);
-            root.add([torso, head]);
-            homeParent.add(root);
+            const [id, role, roleIndex, homeParent, x, y, z, yaw, homeScale, armRotX, kind, staggerIdx] = defs[i];
+            const rig = buildDeckCrewRig(id, role, roleIndex, MAX_CREW_DRAW_DIST_M, false);
+            rig.root.setPosition(x, y, z);
+            rig.root.rotationY = yaw;
+            rig.root.setScale(homeScale);
+            rig.leftArm.rotationX = armRotX;
+            rig.rightArm.rotationX = armRotX;
+            homeParent.add(rig.root);
             this.members.push({
-                root,
-                torso,
+                root: rig.root,
+                upperBody: rig.upperBody,
                 homeParent,
                 stationX: x,
                 stationY: y,
                 stationZ: z,
+                stationYaw: yaw,
+                homeScale,
                 kind,
                 staggerIdx
             });
@@ -180,13 +198,15 @@ export class DeckCrewVisualProxy {
                 m.homeParent.add(m.root);
             }
             m.root.setPosition(m.stationX, m.stationY, m.stationZ);
+            m.root.rotationY = m.stationYaw;
+            m.root.setScale(m.homeScale);
 
             if (m.kind === 'gun88') {
-                m.torso.rotationX = i === 3 ? gunReloadPulse : 0;
+                m.upperBody.rotationX = i === 3 ? gunReloadPulse : 0;
             } else if (m.kind === 'flak20') {
-                m.torso.rotationX = flakRecoil;
+                m.upperBody.rotationX = flakRecoil;
             } else {
-                m.torso.rotationX = 0;
+                m.upperBody.rotationX = 0;
             }
         }
     }
@@ -200,6 +220,7 @@ export class DeckCrewVisualProxy {
             if (m.root.parent !== this.hullTiltNode) {
                 this.hullTiltNode.add(m.root);
             }
+            m.root.setScale(CREW_SCALE);
         }
     }
 
@@ -230,7 +251,7 @@ export class DeckCrewVisualProxy {
                 u < 0.6 ? linear(startY, 4.45, u / 0.6) : linear(4.45, 3.35, (u - 0.6) / 0.4),
                 linear(startZ, HATCH_Z, u)
             );
-            m.torso.rotationX = 0.18 * Math.sin(u * Math.PI);
+            m.upperBody.rotationX = 0.18 * Math.sin(u * Math.PI);
         }
 
         if (allDone) {
@@ -242,7 +263,9 @@ export class DeckCrewVisualProxy {
                         m.homeParent.add(m.root);
                     }
                     m.root.setPosition(m.stationX, m.stationY, m.stationZ);
-                    m.torso.rotationX = 0;
+                    m.root.rotationY = m.stationYaw;
+                    m.root.setScale(m.homeScale);
+                    m.upperBody.rotationX = 0;
                 }
             }
         }

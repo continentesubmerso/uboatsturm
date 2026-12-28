@@ -43,9 +43,15 @@ export interface WorldSnapshotBuf {
     catalinas: CatalinaNetEntry[];
 }
 
-export const MAX_SNAP_FREIGHTERS = 8;
-export const MAX_SNAP_CORVETTES = 4;
-export const MAX_SNAP_CATALINAS = 3;
+import {
+    MAX_FREIGHTERS,
+    MAX_CORVETTES,
+    MAX_CATALINAS
+} from '../net/sharedConstants';
+
+const MAX_SNAP_FREIGHTERS = MAX_FREIGHTERS;
+const MAX_SNAP_CORVETTES = MAX_CORVETTES;
+const MAX_SNAP_CATALINAS = MAX_CATALINAS;
 
 const TWO_PI = Math.PI * 2;
 const Q16_SCALE = 65535 / TWO_PI;
@@ -60,7 +66,7 @@ function unpackAngle(q: number): number {
     return (q / 65535) * TWO_PI;
 }
 
-export function shipStateToIdx(state: ShipState): number {
+function shipStateToIdx(state: ShipState): number {
     if (state === 'sailing') return 0;
     if (state === 'damaged') return 1;
     if (state === 'sinking') return 2;
@@ -158,11 +164,14 @@ export function decodeWorldSnapshot(
     out: WorldSnapshotBuf,
     isKeyframe: boolean
 ): void {
+    if (r.remaining() < 6) return;
     out.epoch = r.readU8();
     out.hostTimeMs = r.readU32();
 
     const fCount = r.readU8();
-    for (let i = 0; i < fCount && i < MAX_SNAP_FREIGHTERS; i++) {
+    if (fCount > MAX_SNAP_FREIGHTERS) return;
+    for (let i = 0; i < fCount; i++) {
+        if (r.remaining() < 13) return;
         const dst = out.freighters[i];
         dst.active = r.readU8() !== 0;
         dst.stateIdx = r.readU8();
@@ -172,8 +181,11 @@ export function decodeWorldSnapshot(
         dst.hp = r.readU8();
     }
 
+    if (r.remaining() < 1) return;
     const cCount = r.readU8();
-    for (let i = 0; i < cCount && i < MAX_SNAP_CORVETTES; i++) {
+    if (cCount > MAX_SNAP_CORVETTES) return;
+    for (let i = 0; i < cCount; i++) {
+        if (r.remaining() < 13) return;
         const dst = out.corvettes[i];
         dst.active = r.readU8() !== 0;
         dst.stateIdx = r.readU8();
@@ -183,8 +195,11 @@ export function decodeWorldSnapshot(
         dst.hp = r.readU8();
     }
 
+    if (r.remaining() < 1) return;
     const aCount = r.readU8();
-    for (let i = 0; i < aCount && i < MAX_SNAP_CATALINAS; i++) {
+    if (aCount > MAX_SNAP_CATALINAS) return;
+    for (let i = 0; i < aCount; i++) {
+        if (r.remaining() < 13) return;
         const dst = out.catalinas[i];
         dst.active = r.readU8() !== 0;
         dst.x = r.readF32();

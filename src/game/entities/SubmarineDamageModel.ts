@@ -8,7 +8,7 @@ import {
     SubsystemState
 } from '../GameTypes';
 
-export interface SubmarineDamageHost {
+interface SubmarineDamageHost {
     readonly fx: IEffects;
     getPosition(): { x: number; y: number; z: number };
     getDepthCommandM(): number;

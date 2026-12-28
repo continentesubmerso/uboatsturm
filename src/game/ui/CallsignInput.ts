@@ -16,6 +16,8 @@ export class CallsignInput {
         if (!this.el) {
             const input = document.createElement('input');
             input.type = 'text';
+            input.id = 'uboat-callsign';
+            input.name = 'callsign';
             input.maxLength = MAX_CALLSIGN_LEN;
             input.autocomplete = 'off';
             input.autocapitalize = 'off';

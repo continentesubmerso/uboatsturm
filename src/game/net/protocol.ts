@@ -3,49 +3,52 @@
  * Todos os campos multi-byte são little-endian.
  */
 
-export const PROTO_VERSION = 1;
-export const SLOT_DEDICATED = 0xff;
-export const SLOT_RELAY = 0xfe;
-
-export const MAX_CALLSIGN_LEN = 15;
-export const MAX_ROOM_NAME_LEN = 20;
-export const ROOM_CODE_LEN = 6;
-export const MAX_OPEN_ROOMS = 32;
-
-export const MSG_HELLO = 0x01;
-export const MSG_ROOM_LIST_SUBSCRIBE = 0x02;
-export const MSG_ROOM_LIST = 0x03;
-export const MSG_CREATE_ROOM = 0x04;
-export const MSG_JOIN = 0x05;
-export const MSG_JOIN_ACK = 0x06;
-export const MSG_PLAYER_META = 0x07;
-export const MSG_LEAVE = 0x08;
-export const MSG_SUB_STATE = 0x10;
-export const MSG_WORLD_SNAPSHOT = 0x11;
-export const MSG_WORLD_KEYFRAME = 0x12;
-export const MSG_FIRE = 0x20;
-export const MSG_HIT = 0x21;
-export const MSG_STATE_EVENT = 0x22;
-export const MSG_HOST_TRANSFER = 0x30;
-export const MSG_PING = 0x31;
-export const MSG_ERROR = 0x32;
-
-// Tipos de arma para MSG_FIRE (balística determinística por proximidade)
-export const FIRE_WEAPON_TORPEDO = 0;
-export const FIRE_WEAPON_GUN88 = 1;
-export const FIRE_WEAPON_FLAK_START = 2;
-export const FIRE_WEAPON_FLAK_STOP = 3;
-export const FIRE_WEAPON_CORVETTE_SHELL = 4;
-export const FIRE_WEAPON_CATALINA_BOMB = 5;
-export const FIRE_PROXIMITY_RADIUS_M = 2200;
-
-// Bits compactos de `crewMask` em MSG_SUB_STATE (6 bits de vivos + 2 bits de animação)
-export const CREW_MASK_ALIVE_BITS = 0x3f;
-export const CREW_ANIM_SHIFT = 6;
-export const CREW_ANIM_MANNED = 0;
-export const CREW_ANIM_RETRACTING = 1;
-export const CREW_ANIM_MANNING = 2;
-export const CREW_ANIM_SUBMERGED = 3;
+export {
+    PROTO_VERSION,
+    SLOT_DEDICATED,
+    SLOT_RELAY,
+    MAX_CALLSIGN_LEN,
+    MAX_ROOM_NAME_LEN,
+    ROOM_CODE_LEN,
+    MAX_OPEN_ROOMS,
+    MSG_HELLO,
+    MSG_ROOM_LIST_SUBSCRIBE,
+    MSG_ROOM_LIST,
+    MSG_CREATE_ROOM,
+    MSG_JOIN,
+    MSG_JOIN_ACK,
+    MSG_PLAYER_META,
+    MSG_LEAVE,
+    MSG_SUB_STATE,
+    MSG_WORLD_SNAPSHOT,
+    MSG_WORLD_KEYFRAME,
+    MSG_FIRE,
+    MSG_HIT,
+    MSG_STATE_EVENT,
+    MSG_HOST_TRANSFER,
+    MSG_PING,
+    MSG_ERROR,
+    FIRE_WEAPON_TORPEDO,
+    FIRE_WEAPON_GUN88,
+    FIRE_WEAPON_FLAK_START,
+    FIRE_WEAPON_FLAK_STOP,
+    FIRE_WEAPON_CORVETTE_SHELL,
+    FIRE_WEAPON_CATALINA_BOMB,
+    FIRE_WEAPON_CATALINA_STRAFE,
+    FIRE_PROXIMITY_RADIUS_M,
+    CREW_MASK_ALIVE_BITS,
+    CREW_ANIM_SHIFT,
+    CREW_ANIM_MANNED,
+    CREW_ANIM_RETRACTING,
+    CREW_ANIM_MANNING,
+    CREW_ANIM_SUBMERGED
+} from './sharedConstants.js';
+import {
+    MAX_CALLSIGN_LEN,
+    MAX_ROOM_NAME_LEN,
+    MSG_SUB_STATE,
+    MSG_FIRE
+} from './sharedConstants.js';
 
 export interface FireMsg {
     weapon: number;
@@ -196,21 +199,17 @@ export class NetWriter {
 
 /** Leitor binário reutilizável (Zero-GC). */
 export class NetReader {
-    private view: DataView | null = null;
-    private u8: Uint8Array | null = null;
+    private readonly buf = new ArrayBuffer(2048);
+    private readonly u8 = new Uint8Array(this.buf);
+    private readonly view = new DataView(this.buf);
     private pos = 0;
     private end = 0;
 
     public reset(data: ArrayBuffer | Uint8Array): this {
-        if (data instanceof Uint8Array) {
-            this.u8 = data;
-            this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-            this.end = data.byteLength;
-        } else {
-            this.u8 = new Uint8Array(data);
-            this.view = new DataView(data);
-            this.end = data.byteLength;
-        }
+        const src = data instanceof Uint8Array ? data : new Uint8Array(data);
+        const len = Math.min(src.byteLength, this.u8.byteLength);
+        this.u8.set(src.subarray(0, len));
+        this.end = len;
         this.pos = 0;
         return this;
     }

@@ -14,37 +14,44 @@
 const ALLOWED_ORIGINS = [
     'https://html-classic.itch.zone',
     'http://localhost:8080',
-    'http://127.0.0.1:8080'
+    'http://127.0.0.1:8080',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173'
 ];
 
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const CALLSIGN_RE = /^[A-Za-z0-9]{1,15}$/;
+import {
+    CODE_ALPHABET,
+    CALLSIGN_RE,
+    MSG_HELLO,
+    MSG_ROOM_LIST_SUBSCRIBE,
+    MSG_ROOM_LIST,
+    MSG_CREATE_ROOM,
+    MSG_JOIN,
+    MSG_JOIN_ACK,
+    MSG_PLAYER_META,
+    MSG_LEAVE,
+    MSG_SUB_STATE,
+    MSG_WORLD_SNAPSHOT,
+    MSG_WORLD_KEYFRAME,
+    MSG_FIRE,
+    MSG_HIT,
+    MSG_STATE_EVENT,
+    MSG_HOST_TRANSFER,
+    MSG_PING,
+    MULTIPLAYER_MAX_PLAYERS,
+    MAX_ROOMS,
+    MAX_OPEN_ROOMS,
+    SLOT_DEDICATED,
+    FIRE_PROXIMITY_RADIUS_SQ,
+    RATE_LIMIT_MSG_PER_SEC,
+    RATE_LIMIT_MAX_STRIKES,
+    HOST_STALE_MS,
+    MEMBER_TIMEOUT_MS,
+    MAX_FRAME_BYTES,
+    MAX_CLIENT_FRAME_BYTES
+} from './sharedConstants.mjs';
 
-const MSG_HELLO = 0x01;
-const MSG_ROOM_LIST_SUBSCRIBE = 0x02;
-const MSG_ROOM_LIST = 0x03;
-const MSG_CREATE_ROOM = 0x04;
-const MSG_JOIN = 0x05;
-const MSG_JOIN_ACK = 0x06;
-const MSG_PLAYER_META = 0x07;
-const MSG_LEAVE = 0x08;
-const MSG_SUB_STATE = 0x10;
-const MSG_WORLD_SNAPSHOT = 0x11;
-const MSG_WORLD_KEYFRAME = 0x12;
-const MSG_FIRE = 0x20;
-const MSG_HIT = 0x21;
-const MSG_STATE_EVENT = 0x22;
-const MSG_HOST_TRANSFER = 0x30;
-const MSG_PING = 0x31;
-
-const MAX_PLAYERS = 5;
-const MAX_ROOMS = 25;
-const SLOT_DEDICATED = 0xff;
-const FIRE_PROXIMITY_RADIUS_SQ = 2200 * 2200;
-const RATE_LIMIT_MSG_PER_SEC = 60;
-const RATE_LIMIT_MAX_STRIKES = 3;
-const HOST_STALE_MS = 5000;
-const MEMBER_TIMEOUT_MS = 20000;
+const MAX_PLAYERS = MULTIPLAYER_MAX_PLAYERS;
 
 function isOriginAllowed(origin, env) {
     if (!origin) return true; // headlessHost.mjs / clientes Node sem header Origin
@@ -144,7 +151,7 @@ export class LobbyDO {
                 hostType: room.hostType ?? 0,
                 status: players >= MAX_PLAYERS ? 1 : 0
             });
-            if (list.length >= 32) break;
+            if (list.length >= MAX_OPEN_ROOMS) break;
         }
         return list;
     }
@@ -384,7 +391,7 @@ export class LobbyDO {
                   ? raw
                   : null;
         if (!bytes || bytes.byteLength < 4) return;
-        if (bytes.byteLength > 1024) {
+        if (bytes.byteLength > MAX_FRAME_BYTES) {
             ws.close(1009, 'Frame too large');
             return;
         }
@@ -409,7 +416,7 @@ export class LobbyDO {
 
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const type = dv.getUint8(0);
-        if (type !== MSG_WORLD_SNAPSHOT && type !== MSG_WORLD_KEYFRAME && bytes.byteLength > 128) {
+        if (type !== MSG_WORLD_SNAPSHOT && type !== MSG_WORLD_KEYFRAME && bytes.byteLength > MAX_CLIENT_FRAME_BYTES) {
             ws.close(1009, 'Client frame too large');
             return;
         }
@@ -456,7 +463,7 @@ export class LobbyDO {
                 return;
             }
             const isPublic = dv.getUint8(4) !== 0;
-            const name = readAscii(dv, 5, 20).trim() || 'Patrol';
+            const name = readAscii(dv, 5, 20).replace(/[^A-Za-z0-9 ]/g, '').trim() || 'Patrol';
             const callsign = readAscii(dv, 25, 15);
             const emblemId = dv.getUint8(40);
             if (!CALLSIGN_RE.test(callsign)) {
@@ -575,11 +582,13 @@ export class LobbyDO {
             const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
             if (!room || info.slotId !== room.hostSlot) return;
             room.lastKeyframe = new Uint8Array(bytes);
+            this.broadcastRoom(room, bytes, ws);
             return;
         }
         if (type === MSG_SUB_STATE) {
             const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
             if (!room) return;
+            bytes[1] = info.slotId & 0xff;
             if (bytes.byteLength >= 12 && info.slotId >= 0 && info.slotId < MAX_PLAYERS) {
                 const m = room.members[info.slotId];
                 if (m) {
@@ -597,6 +606,7 @@ export class LobbyDO {
         if (type === MSG_FIRE) {
             const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
             if (!room) return;
+            bytes[1] = info.slotId & 0xff;
             if (bytes.byteLength >= 18) {
                 const fx = dv.getFloat32(6, true);
                 const fz = dv.getFloat32(14, true);
@@ -612,9 +622,16 @@ export class LobbyDO {
             this.broadcastRoom(room, bytes, ws);
             return;
         }
-        if (type === MSG_HIT || type === MSG_STATE_EVENT) {
+        if (type === MSG_HIT) {
             const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
             if (!room) return;
+            bytes[1] = info.slotId & 0xff;
+            this.broadcastRoom(room, bytes, ws);
+            return;
+        }
+        if (type === MSG_STATE_EVENT) {
+            const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
+            if (!room || info.slotId !== room.hostSlot) return;
             this.broadcastRoom(room, bytes, ws);
         }
     }

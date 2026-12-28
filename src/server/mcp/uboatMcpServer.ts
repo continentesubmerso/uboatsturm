@@ -63,7 +63,12 @@ const TOOLS = [
     {
         name: 'get_tactical_state',
         description: 'Return a compact JSON snapshot of self, remote subs, AI pools, and recent events.',
-        inputSchema: { type: 'object', properties: {} }
+        inputSchema: {
+            type: 'object',
+            properties: {
+                verbose: { type: 'boolean', default: false }
+            }
+        }
     },
     {
         name: 'set_helm',
@@ -177,7 +182,7 @@ async function handleRequest(req: { id?: number | string; method: string; params
                     result = bot.leaveRoom();
                     break;
                 case 'get_tactical_state':
-                    result = bot.getTacticalState();
+                    result = bot.getTacticalState(Boolean(args.verbose));
                     break;
                 case 'set_helm':
                     result = bot.setHelm(args as Parameters<BotClient['setHelm']>[0]);

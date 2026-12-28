@@ -17,9 +17,10 @@ import { Submarine3D } from '../entities/Submarine3D';
 import { ShipHitResult, TargetShip3D } from '../entities/TargetShip3D';
 import { TorpedoSystem, TorpedoTargetable } from '../entities/TorpedoSystem';
 import { netSession } from '../net/NetSession';
-import { computeMultiplayerSpawn, type SpawnPoseOut } from '../net/MultiplayerRules';
+import { computeMultiplayerSpawn, testSubHullCircleHit, type SpawnPoseOut } from '../net/MultiplayerRules';
 import {
     FIRE_WEAPON_CATALINA_BOMB,
+    FIRE_WEAPON_CATALINA_STRAFE,
     FIRE_WEAPON_CORVETTE_SHELL,
     FIRE_WEAPON_GUN88,
     FIRE_WEAPON_TORPEDO
@@ -73,6 +74,20 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
     private mpMockActive = false;
     private mpMockTimeSec = 0;
 
+    private godMode = false;
+    private godYaw = 0;
+    private godPitch = -0.15;
+    private readonly godPos = new Phaser.Math.Vector3();
+    private godLastPointerX = -1;
+    private godLastPointerY = -1;
+    private godKeys: {
+        W: Phaser.Input.Keyboard.Key;
+        S: Phaser.Input.Keyboard.Key;
+        A: Phaser.Input.Keyboard.Key;
+        D: Phaser.Input.Keyboard.Key;
+        SHIFT: Phaser.Input.Keyboard.Key;
+    } | null = null;
+
     private readonly boundEmitCombatMessage = (msg: CombatMessage): void => {
         this.events.emit(COMBAT_MESSAGE_EVENT, msg);
     };
@@ -96,7 +111,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         _hy: number,
         hz: number
     ): void => {
-        const remote = this.findRemoteSubAt(hx, hz);
+        const remote = this.findRemoteSubAt(hx, hz, 1.4);
         if (remote) {
             this.fx.surfaceExplosion(hx, hz, 1.0);
             const dist = Math.hypot(hx - this.submarine.x, hz - this.submarine.z);
@@ -161,7 +176,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         hx: number,
         hz: number
     ): void => {
-        const remote = this.findRemoteSubAt(hx, hz);
+        const remote = this.findRemoteSubAt(hx, hz, 4.4);
         if (remote) {
             this.fx.surfaceExplosion(hx, hz, 0.7);
             const dist = Math.hypot(hx - this.submarine.x, hz - this.submarine.z);
@@ -412,6 +427,19 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
                         );
                     }
                 },
+                onCatalinaStrafeFired: (catalinaIdx, x, y, z, yawRad, pitchRad) => {
+                    if (session.mode === 'MULTI' && session.isHost && !session.mpMock) {
+                        netSession.sendFire(
+                            FIRE_WEAPON_CATALINA_STRAFE,
+                            catalinaIdx,
+                            x,
+                            y,
+                            z,
+                            yawRad,
+                            pitchRad
+                        );
+                    }
+                },
                 onLorientResupplyComplete: () => {
                     const crewAlive = 6 - this.submarine.getLostCombatCrewCount();
                     const res = this.logbook.commitPatrolAtLorient(crewAlive, 6);
@@ -465,6 +493,32 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.world3d.setSkyAnchor(this.submarine.x, this.submarine.z);
         this.world3d.setSkyAndCloudsVisible(true);
         this.cameraController.update(0.016, this.submarine, true);
+
+        if (this.input.keyboard) {
+            this.godKeys = this.input.keyboard.addKeys({
+                W: Phaser.Input.Keyboard.KeyCodes.W,
+                S: Phaser.Input.Keyboard.KeyCodes.S,
+                A: Phaser.Input.Keyboard.KeyCodes.A,
+                D: Phaser.Input.Keyboard.KeyCodes.D,
+                SHIFT: Phaser.Input.Keyboard.KeyCodes.SHIFT
+            }) as Game['godKeys'];
+            this.input.keyboard.on('keydown-G', (ev: KeyboardEvent) => {
+                const tag = (ev.target as HTMLElement | null)?.tagName;
+                if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+                this.toggleGodMode();
+            });
+        }
+        this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+            if (!this.godMode) return;
+            if (this.godLastPointerX >= 0 && this.godLastPointerY >= 0) {
+                const dx = pointer.x - this.godLastPointerX;
+                const dy = pointer.y - this.godLastPointerY;
+                this.godYaw = Phaser.Math.Angle.Wrap(this.godYaw + dx * 0.0035);
+                this.godPitch = Phaser.Math.Clamp(this.godPitch - dy * 0.0035, -1.35, 1.35);
+            }
+            this.godLastPointerX = pointer.x;
+            this.godLastPointerY = pointer.y;
+        });
 
         if (!this.scene.isActive('HudScene')) {
             this.scene.launch('HudScene', {
@@ -580,15 +634,11 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         }
     }
 
-    private findRemoteSubAt(hx: number, hz: number): RemoteSubmarine3D | null {
-        const hitR = 8.5 * Submarine3D.MODEL_SCALE + 4.0;
-        const hitRSq = hitR * hitR;
+    private findRemoteSubAt(hx: number, hz: number, extraRadius = 4.0): RemoteSubmarine3D | null {
         for (let i = 0; i < this.remoteSubmarines.length; i++) {
             const r = this.remoteSubmarines[i];
             if (!r.active) continue;
-            const dx = hx - r.x;
-            const dz = hz - r.z;
-            if (dx * dx + dz * dz <= hitRSq) return r;
+            if (testSubHullCircleHit(hx, hz, r.x, r.z, r.headingRad, extraRadius)) return r;
         }
         return null;
     }
@@ -616,10 +666,14 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             this.spawnScratch
         );
         this.networkSync.clearLocalRenegadeOnRespawn();
+        this.combatBridge.resetForRespawn();
         this.submarine.resetAfterCriticalDamage();
         this.submarine.x = spawn.x;
         this.submarine.z = spawn.z;
         this.submarine.headingRad = Phaser.Math.Angle.Wrap(spawn.headingRad);
+        this.cameraController.setMode('ORBIT_3P', true);
+        this.fireControl.setGuidesVisible(false);
+        this.events.emit(DEPTH_COMMAND_SYNC_EVENT, 0);
     }
 
     public activateMpMock(): void {
@@ -784,7 +838,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             this.submarine.z,
             this.boundFlakHit,
             this.remoteSubmarines,
-            this.boundFlakRemoteSubHit
+            this.boundFlakRemoteSubHit,
+            this.submarine
         );
 
         // Atualiza torpedos, 88mm e 20mm usando pools fixos pré-alocados (Zero-GC)
@@ -795,7 +850,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             coastalObstacles,
             isDeep,
             this.boundTorpedoHit,
-            this.boundTorpedoObstacleHit
+            this.boundTorpedoObstacleHit,
+            this.submarine
         );
         this.deckGun.updateProjectiles(
             dt,
@@ -803,7 +859,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             coastalObstacles,
             this.boundDeckGunHit,
             this.boundDeckGunSplash,
-            this.boundDeckGunObstacleHit
+            this.boundDeckGunObstacleHit,
+            this.submarine
         );
 
         this.combatBridge.resolveVesselToSubCollisions(
@@ -817,10 +874,6 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             timeSec,
             this.director.isResupplyActive(),
             this.submarine.needsLorientResupply()
-        );
-        this.fireControl.setGuidesVisible(
-            !this.cameraController.isGunnerMode &&
-                this.cameraController.gunnerBlend <= 0.15
         );
         this.fireControl.updatePeriscopeTdcAndGuides(
             dt,
@@ -846,15 +899,19 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             this.gunnerPreviewPose.targetZ - this.gunnerPreviewPose.muzzleZ
         );
         this.fx.update(dt);
-        this.cameraController.update(
-            dt,
-            this.submarine,
-            false,
-            this.gunnerPreviewPose.elevationRad,
-            gunRangeM,
-            depthState,
-            subTel.rudderAngleDeg
-        );
+        if (this.godMode) {
+            this.updateGodModeCamera(dt);
+        } else {
+            this.cameraController.update(
+                dt,
+                this.submarine,
+                false,
+                this.gunnerPreviewPose.elevationRad,
+                gunRangeM,
+                depthState,
+                subTel.rudderAngleDeg
+            );
+        }
         this.fireControl.setGuidesVisible(
             !this.cameraController.isGunnerMode &&
                 this.cameraController.gunnerBlend <= 0.15
@@ -869,7 +926,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.seabedNode.x = Math.round(this.world3d.cameraTarget.x / 20) * 20;
         this.seabedNode.z = Math.round(this.world3d.cameraTarget.z / 20) * 20;
         this.seabedNode.visible =
-            isDeep || !this.world3d.skyVisible || this.world3d.cameraEye.y < 140;
+            isDeep || this.world3d.underwaterBlend > 0.02 || this.world3d.cameraEye.y < 0.5;
 
         this.combatBridge.updateReactiveAudio(
             dt,
@@ -877,6 +934,58 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             subTel,
             this.director.corvettes,
             this.director.catalinas
+        );
+    }
+
+    public isGodMode(): boolean {
+        return this.godMode;
+    }
+
+    public toggleGodMode(): void {
+        this.godMode = !this.godMode;
+        if (this.godMode) {
+            this.godPos.copy(this.world3d.cameraEye);
+            const dx = this.world3d.cameraTarget.x - this.godPos.x;
+            const dy = this.world3d.cameraTarget.y - this.godPos.y;
+            const dz = this.world3d.cameraTarget.z - this.godPos.z;
+            const horiz = Math.hypot(dx, dz);
+            this.godYaw = Math.atan2(dx, -dz);
+            this.godPitch = Phaser.Math.Clamp(Math.atan2(dy, Math.max(1e-4, horiz)), -1.35, 1.35);
+            this.godLastPointerX = -1;
+            this.godLastPointerY = -1;
+        }
+    }
+
+    private updateGodModeCamera(dt: number): void {
+        const cosPitch = Math.cos(this.godPitch);
+        const fwdX = Math.sin(this.godYaw) * cosPitch;
+        const fwdY = Math.sin(this.godPitch);
+        const fwdZ = -Math.cos(this.godYaw) * cosPitch;
+        const rightX = Math.cos(this.godYaw);
+        const rightZ = Math.sin(this.godYaw);
+
+        const moveFwd =
+            (this.godKeys?.W.isDown ? 1 : 0) - (this.godKeys?.S.isDown ? 1 : 0);
+        const moveStrafe =
+            (this.godKeys?.D.isDown ? 1 : 0) - (this.godKeys?.A.isDown ? 1 : 0);
+        const speed = this.godKeys?.SHIFT.isDown ? 950 : 450;
+
+        if (moveFwd !== 0 || moveStrafe !== 0) {
+            this.godPos.x += (fwdX * moveFwd + rightX * moveStrafe) * speed * dt;
+            this.godPos.y += fwdY * moveFwd * speed * dt;
+            this.godPos.z += (fwdZ * moveFwd + rightZ * moveStrafe) * speed * dt;
+            if (this.godPos.y < 2.0) {
+                this.godPos.y = 2.0;
+            }
+        }
+
+        this.world3d.setSkyAnchor(this.godPos.x, this.godPos.z);
+        this.world3d.setSkyAndCloudsVisible(true);
+        this.world3d.cameraEye.copy(this.godPos);
+        this.world3d.cameraTarget.set(
+            this.godPos.x + fwdX * 100,
+            this.godPos.y + fwdY * 100,
+            this.godPos.z + fwdZ * 100
         );
     }
 

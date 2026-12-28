@@ -72,7 +72,7 @@ export class StatusPanels extends Phaser.GameObjects.Container {
             })
             .setOrigin(0, 0.5);
         this.propBatText = scene.add
-            .text(rx + 8, 35, 'Bateria 100%', {
+            .text(rx + 8, 35, 'Battery 100%', {
                 fontFamily: 'monospace',
                 fontSize: '9.5px',
                 fontStyle: 'bold',

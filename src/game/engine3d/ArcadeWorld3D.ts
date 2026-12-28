@@ -131,7 +131,7 @@ void main() {
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCamPos - vWorldPos);
     float dist = length(uCamPos - vWorldPos);
-    float fogT = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+    float fogT = smoothstep(uFogNear, uFogFar, dist);
 
     if (uCamPos.y >= vWorldPos.y) {
         // ---- Vista de cima: superfície translúcida harmonizada com o céu diurno do Atlântico ----
@@ -148,21 +148,11 @@ void main() {
         float spec = pow(max(dot(N, H), 0.0), 42.0);
         baseCol += vec3(0.55, 0.62, 0.68) * spec * 0.55;
 
-        vec2 g25 = abs(fract(vWorldPos.xz / 25.0 - 0.5) - 0.5) / 0.025;
-        float line25 = 1.0 - clamp(min(g25.x, g25.y), 0.0, 1.0);
-        vec2 g100 = abs(fract(vWorldPos.xz / 100.0 - 0.5) - 0.5) / 0.012;
-        float line100 = 1.0 - clamp(min(g100.x, g100.y), 0.0, 1.0);
-
-        float gridFade25 = 1.0 - smoothstep(140.0, 480.0, dist);
-        float gridFade100 = 1.0 - smoothstep(480.0, 1650.0, dist);
-        baseCol = mix(baseCol, vec3(0.18, 0.46, 0.62), line25 * 0.18 * gridFade25);
-        baseCol = mix(baseCol, vec3(0.32, 0.66, 0.84), line100 * 0.32 * gridFade100);
-
         vec3 col = mix(baseCol, uFogColor, fogT);
 
-        // Mais transparente perto (olhando para baixo), opaca rumo ao horizonte expandido
-        float alpha = mix(0.48, 0.98, smoothstep(22.0, 520.0, dist));
-        alpha = mix(alpha, 1.0, max(fresnel * 0.6, fogT));
+        // Transição suave de transparência até o horizonte sem costura retangular
+        float alpha = mix(0.76, 1.0, smoothstep(25.0, 420.0, dist));
+        alpha = mix(alpha, 1.0, max(fresnel * 0.65, fogT));
         gl_FragColor = vec4(col * alpha, alpha);
     } else {
         // ---- Vista de baixo: espelho prateado da superfície + janela de Snell ----
@@ -257,7 +247,7 @@ void main() {
     litColor = mix(seenFromAbove, seenFromBelow, uUnderwater);
 
     float dist = length(uCamPos - vWorldPos);
-    float fogT = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+    float fogT = smoothstep(uFogNear, uFogFar, dist);
     vec3 finalCol = mix(litColor, uFogColor, fogT);
 
     gl_FragColor = vec4(finalCol * uAlpha, uAlpha);
@@ -284,8 +274,8 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
     // Névoa diurna suave azul-acinzentada calibrada com a escala dinâmica do Atlântico Norte
     // (no Mid-Atlantic Gap ambas as costas ficam além de fogFarSurface, ocultas e 100% podadas)
     public readonly fogColorSurface: [number, number, number] = [0.46, 0.61, 0.73];
-    public fogNearSurface = 1700;
-    public fogFarSurface = 3000;
+    public fogNearSurface = 320;
+    public fogFarSurface = 900;
     public readonly fogColorUnderwater: [number, number, number] = [0.02, 0.11, 0.16];
     public fogNearUnderwater = 14;
     public fogFarUnderwater = 210;
@@ -305,8 +295,8 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
     public skyFogFade = 0;
 
     private readonly fogColor: [number, number, number] = [0.46, 0.61, 0.73];
-    private fogNear = 1700;
-    private fogFar = 3000;
+    private fogNear = 320;
+    private fogFar = 900;
     private lastAspect = 1024 / 768;
 
     private skyAnchorX = 0;

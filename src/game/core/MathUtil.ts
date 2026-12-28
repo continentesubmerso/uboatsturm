@@ -4,7 +4,6 @@
  */
 
 const DEG_TO_RAD = Math.PI / 180;
-const RAD_TO_DEG = 180 / Math.PI;
 const TWO_PI = Math.PI * 2;
 
 export function clamp(value: number, min: number, max: number): number {
@@ -17,10 +16,6 @@ export function linear(p0: number, p1: number, t: number): number {
 
 export function degToRad(degrees: number): number {
     return degrees * DEG_TO_RAD;
-}
-
-export function radToDeg(radians: number): number {
-    return radians * RAD_TO_DEG;
 }
 
 export function wrap(value: number, min: number, max: number): number {

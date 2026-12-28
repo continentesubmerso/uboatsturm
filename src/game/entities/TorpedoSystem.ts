@@ -4,6 +4,7 @@ import { Effects3D } from '../engine3d/Effects3D';
 import { buildBox, buildEllipticalHullZ } from '../engine3d/Geometry3D';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
 import type { TorpedoLaunchRequest } from '../GameTypes';
+import { testSubHullCircleHit } from '../net/MultiplayerRules';
 import { ShipHitResult, TargetShip3D } from './TargetShip3D';
 
 export interface ObstacleCircle {
@@ -132,7 +133,8 @@ export class TorpedoSystem {
         obstacles: ObstacleCircle[],
         suppressSurfaceFoam: boolean,
         onShipHit?: (result: ShipHitResult, x: number, y: number, z: number) => void,
-        onObstacleHit?: (x: number, y: number, z: number) => void
+        onObstacleHit?: (x: number, y: number, z: number) => void,
+        localSub?: { x: number; y: number; z: number; headingRad: number }
     ): void {
         const targetList = Array.isArray(targets) ? targets : [targets];
 
@@ -207,7 +209,16 @@ export class TorpedoSystem {
 
             // 1. Checa impacto contra navios (projéteis apenas visuais não aplicam dano local)
             let hitAnyShip = false;
-            if (!t.visualOnly) {
+            if (t.visualOnly) {
+                if (
+                    localSub &&
+                    Math.abs(t.y - localSub.y) <= 4.5 &&
+                    testSubHullCircleHit(t.x, t.z, localSub.x, localSub.z, localSub.headingRad, 1.4)
+                ) {
+                    this.deactivate(t);
+                    continue;
+                }
+            } else {
                 for (let k = 0; k < targetList.length; k++) {
                     const hitRes = targetList[k].testTorpedoHit(t.x, t.y, t.z, 1.4);
                     if (hitRes.hit) {

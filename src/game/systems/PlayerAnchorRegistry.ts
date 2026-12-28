@@ -1,5 +1,11 @@
+import type { RemoteSubmarine3D } from '../entities/RemoteSubmarine3D';
 import type { Submarine3D } from '../entities/Submarine3D';
-import type { DepthState, SubmarineTelemetry3D } from '../GameTypes';
+import {
+    SUB_FLAG_HUNTED,
+    SUB_FLAG_SPAWN_PROTECTED,
+    type DepthState,
+    type SubmarineTelemetry3D
+} from '../GameTypes';
 
 /**
  * Representação leve de um jogador (local ou remoto) consumida pela IA
@@ -80,18 +86,47 @@ export class PlayerAnchorRegistry {
         return a;
     }
 
+    public syncFromRemote(slotId: number, remote: RemoteSubmarine3D): SubmarineAnchor | null {
+        if (slotId < 0 || slotId >= PlayerAnchorRegistry.MAX_PLAYERS) return null;
+        const a = this.anchors[slotId];
+        a.slotId = slotId;
+        a.alive = remote.active && remote.hullPct > 0;
+        if (!a.alive) return a;
+        a.x = remote.x;
+        a.y = remote.y;
+        a.z = remote.z;
+        a.headingRad = remote.headingRad;
+        a.vx = Math.sin(remote.headingRad) * remote.speedMps;
+        a.vz = -Math.cos(remote.headingRad) * remote.speedMps;
+        a.depthState = remote.depthState;
+        a.depthM = remote.depthState === 'DEEP' ? 50 : remote.depthState === 'PERISCOPE' ? 15 : 0;
+        a.lookoutRangeMult = 1;
+        a.exposedCrewCount = 4;
+        a.periscopeWakeVis = remote.depthState === 'PERISCOPE';
+        a.periscopeExtension = remote.depthState === 'PERISCOPE' ? 1 : 0;
+        a.flags = remote.flags;
+        return a;
+    }
+
     public setSlotInactive(slotId: number): void {
         if (slotId >= 0 && slotId < PlayerAnchorRegistry.MAX_PLAYERS) {
             this.anchors[slotId].alive = false;
         }
     }
 
-    public getNearestAlive(x: number, z: number): SubmarineAnchor | null {
+    public getNearestAlive(
+        x: number,
+        z: number,
+        requireSurface = false,
+        ignoreSpawnProtected = false
+    ): SubmarineAnchor | null {
         let best: SubmarineAnchor | null = null;
         let bestDistSq = Infinity;
         for (let i = 0; i < this.anchors.length; i++) {
             const a = this.anchors[i];
             if (!a.alive) continue;
+            if (requireSurface && a.depthState !== 'SURFACE') continue;
+            if (ignoreSpawnProtected && (a.flags & SUB_FLAG_SPAWN_PROTECTED) !== 0) continue;
             const dx = a.x - x;
             const dz = a.z - z;
             const dSq = dx * dx + dz * dz;
@@ -101,5 +136,28 @@ export class PlayerAnchorRegistry {
             }
         }
         return best;
+    }
+
+    public getMinDistToAnyAlive(x: number, z: number): number {
+        let bestDistSq = Infinity;
+        for (let i = 0; i < this.anchors.length; i++) {
+            const a = this.anchors[i];
+            if (!a.alive) continue;
+            const dx = a.x - x;
+            const dz = a.z - z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+            }
+        }
+        return bestDistSq === Infinity ? Infinity : Math.sqrt(bestDistSq);
+    }
+
+    public hasAnyHunted(): boolean {
+        for (let i = 0; i < this.anchors.length; i++) {
+            const a = this.anchors[i];
+            if (a.alive && (a.flags & SUB_FLAG_HUNTED) !== 0) return true;
+        }
+        return false;
     }
 }

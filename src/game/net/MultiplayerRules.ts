@@ -1,4 +1,18 @@
 import { degToRad } from '../core/MathUtil.js';
+import { ATLANTIC_GEO } from '../entities/AtlanticGeography.js';
+export {
+    MULTIPLAYER_MAX_PLAYERS,
+    FF_SUB_HIT_RADIUS_M,
+    FF_HIT_TOLERANCE_EXTRA_M,
+    FF_RENEGADE_THRESHOLD,
+    FF_HUNTED_THRESHOLD,
+    FF_RESET_INTERVAL_SEC,
+    FF_REHABILITATED_POINTS,
+    FF_PENALTY_GRT_PER_HIT,
+    CATALINA_UNLOCK_MERCHANTS_SUNK,
+    CATALINA_RESPAWN_MIN_SEC,
+    CATALINA_RESPAWN_MAX_SEC
+} from './sharedConstants.js';
 
 export interface SpawnSlotDef {
     readonly x: number;
@@ -35,33 +49,49 @@ export interface CatalinaSectorBound {
     readonly maxZ: number;
 }
 
-export const MULTIPLAYER_MAX_PLAYERS = 5;
 export const MULTIPLAYER_SPAWN_PROTECTION_SEC = 10;
 export const MULTIPLAYER_SPAWN_CLEARANCE_RADIUS_M = 60;
 export const MULTIPLAYER_SPAWN_SLOTS: readonly SpawnSlotDef[] = [
-    { x: 1000, z: 450, headingDeg: 270 },
-    { x: 1040, z: 370, headingDeg: 270 },
-    { x: 1040, z: 530, headingDeg: 270 },
-    { x: 1080, z: 290, headingDeg: 270 },
-    { x: 1080, z: 610, headingDeg: 270 }
+    { x: 3560, z: 752, headingDeg: 270 },
+    { x: 3600, z: 672, headingDeg: 270 },
+    { x: 3600, z: 832, headingDeg: 270 },
+    { x: 3640, z: 592, headingDeg: 270 },
+    { x: 3640, z: 912, headingDeg: 270 }
 ];
 
 export const SUB_HULL_CIRCLE_OFFSETS: readonly number[] = [-9.0, 0, 9.0];
 export const SUB_HULL_BEAM_RADIUS_M = 2.6;
 
-export const FF_SUB_HIT_RADIUS_M = 45;
-export const FF_RENEGADE_THRESHOLD = 6;
-export const FF_HUNTED_THRESHOLD = 10;
-export const FF_DECAY_INTERVAL_SEC = 120;
-
-export const CATALINA_UNLOCK_MERCHANTS_SUNK = 3;
-export const CATALINA_RESPAWN_MIN_SEC = 300;
-export const CATALINA_RESPAWN_MAX_SEC = 540;
+/**
+ * Testa se um ponto `(wx, wz)` atinge qualquer um dos 3 círculos longitudinais
+ * do casco de um submarino (`SUB_HULL_CIRCLE_OFFSETS` com raio `SUB_HULL_BEAM_RADIUS_M + extraRadius`).
+ * Zero-GC.
+ */
+export function testSubHullCircleHit(
+    wx: number,
+    wz: number,
+    subX: number,
+    subZ: number,
+    subHeadingRad: number,
+    extraRadius: number
+): boolean {
+    const r = SUB_HULL_BEAM_RADIUS_M + extraRadius;
+    const rSq = r * r;
+    const sinH = Math.sin(subHeadingRad);
+    const cosH = Math.cos(subHeadingRad);
+    for (let i = 0; i < SUB_HULL_CIRCLE_OFFSETS.length; i++) {
+        const off = SUB_HULL_CIRCLE_OFFSETS[i];
+        const dx = wx - (subX + sinH * off);
+        const dz = wz - (subZ - cosH * off);
+        if (dx * dx + dz * dz <= rSq) return true;
+    }
+    return false;
+}
 
 export const CATALINA_SECTOR_BOUNDS: readonly CatalinaSectorBound[] = [
-    { zone: 'US_COAST', minX: -1450, maxX: -756, spawnX: -1350, minZ: -650, maxZ: 650 },
-    { zone: 'MID_ATLANTIC', minX: -756, maxX: 756, spawnX: -680, minZ: -650, maxZ: 650 },
-    { zone: 'BISCAY_CHANNEL', minX: 756, maxX: 1450, spawnX: 1320, minZ: -650, maxZ: 650 }
+    { zone: 'US_COAST', minX: -4350, maxX: ATLANTIC_GEO.ZONE_WEST_X, spawnX: -4050, minZ: -1950, maxZ: 1950 },
+    { zone: 'MID_ATLANTIC', minX: ATLANTIC_GEO.ZONE_WEST_X, maxX: ATLANTIC_GEO.ZONE_EAST_X, spawnX: -1200, minZ: -1950, maxZ: 1950 },
+    { zone: 'BISCAY_CHANNEL', minX: ATLANTIC_GEO.ZONE_EAST_X, maxX: 4350, spawnX: 3000, minZ: -1950, maxZ: 1950 }
 ];
 
 export function getCatalinaSlotForZone(zone: 'US_COAST' | 'MID_ATLANTIC' | 'BISCAY_CHANNEL'): number {

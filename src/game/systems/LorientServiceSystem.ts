@@ -107,6 +107,9 @@ export class LorientServiceSystem {
             subTel.depthState === 'SURFACE' &&
             (subTel.throttleStage === 'STOPP' || subTel.throttleStage === 'KF');
         const needsWork = submarine.needsLorientResupply();
+        if (this.resupplyCompletedLatch && needsWork) {
+            this.resupplyCompletedLatch = false;
+        }
 
         if (!slowOrStoppedOnSurface) {
             this.resupplyActive = false;

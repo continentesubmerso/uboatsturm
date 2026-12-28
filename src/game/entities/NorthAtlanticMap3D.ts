@@ -3,6 +3,7 @@ import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import {
     buildBox,
+    buildCoastTerrainMeshes,
     buildConvexExtrudeY,
     buildCylinderY,
     buildSectorFanXZ
@@ -10,21 +11,26 @@ import {
 import type { AtlanticZoneId } from '../GameTypes';
 import type { ObstacleCircle } from './TorpedoSystem';
 import { Submarine3D } from './Submarine3D';
+import {
+    ATLANTIC_GEO,
+    getAtlanticZoneAt,
+    isInsideLorientDock,
+    isInsideLorientSafeZone
+} from './AtlanticGeography';
+import { NORTH_ATLANTIC_THEATER } from '../world/NorthAtlanticTheater';
+import {
+    getTheaterZoneAt,
+    isInsideTheaterHarborDock,
+    isInsideTheaterHarborSafeZone,
+    isPointOnTheaterLand,
+    resolveTheaterCircleCollision,
+    type TheaterCollisionOut,
+    type TheaterConfig
+} from '../world/TheaterConfig';
 
-export interface LandAABB {
-    minX: number;
-    maxX: number;
-    minZ: number;
-    maxZ: number;
-}
 
-export interface LandCircle {
-    x: number;
-    z: number;
-    radius: number;
-}
 
-export interface CoastalCollisionResult {
+interface CoastalCollisionResult {
     collided: boolean;
     x: number;
     z: number;
@@ -60,72 +66,80 @@ export class NorthAtlanticMap3D {
     /** Velocidade máxima do U-Boot em superfície (AK em 0m) */
     public static readonly MAX_SURFACE_SPEED_MPS = Submarine3D.MAX_AHEAD_MPS;
     /** Largura navegável total Oeste–Leste: exatos 180s (3 min) em velocidade máxima de superfície */
-    public static readonly WORLD_WIDTH = NorthAtlanticMap3D.MAX_SURFACE_SPEED_MPS * 180; // 3024 m
-    public static readonly HALF_WIDTH = NorthAtlanticMap3D.WORLD_WIDTH * 0.5; // 1512 m
+    public static readonly WORLD_WIDTH = ATLANTIC_GEO.WORLD_WIDTH; // 3024 m
+    public static readonly HALF_WIDTH = ATLANTIC_GEO.HALF_WIDTH; // 1512 m
     /** Limite Norte–Sul confortável do corredor de patrulha (±35% de worldWidth) */
     public static readonly PATROL_HALF_Z = NorthAtlanticMap3D.WORLD_WIDTH * 0.35; // ~1058.4 m
 
     /** Fronteiras das 3 zonas dinâmicas no eixo X (-25% e +25% de worldWidth) */
-    public static readonly ZONE_WEST_X = -NorthAtlanticMap3D.WORLD_WIDTH * 0.25; // -756 m
-    public static readonly ZONE_EAST_X = NorthAtlanticMap3D.WORLD_WIDTH * 0.25; // +756 m
+    public static readonly ZONE_WEST_X = ATLANTIC_GEO.ZONE_WEST_X;
+    public static readonly ZONE_EAST_X = ATLANTIC_GEO.ZONE_EAST_X;
 
     /** Coordenadas da Baía e Bunkers Keroman de Lorient (Sudeste) */
-    public static readonly LORIENT_BAY_Z = 450;
-    public static readonly LORIENT_DOCK_X = NorthAtlanticMap3D.HALF_WIDTH + 22; // +1534 m
-    public static readonly LORIENT_DOCK_Z = NorthAtlanticMap3D.LORIENT_BAY_Z;
+    public static readonly LORIENT_BAY_Z = ATLANTIC_GEO.LORIENT_BAY_Z;
+    public static readonly LORIENT_DOCK_X = ATLANTIC_GEO.LORIENT_DOCK_X;
+    public static readonly LORIENT_DOCK_Z = ATLANTIC_GEO.LORIENT_DOCK_Z;
     public static readonly LORIENT_DOCK_RADIUS_M = BALANCE_CONFIG.lorient.dockRingRadiusM;
     public static readonly LORIENT_SAFE_RADIUS_M = BALANCE_CONFIG.lorient.safeZoneRadiusM;
 
     private readonly world: ArcadeWorld3D;
+    private readonly theater: TheaterConfig;
     private readonly blockMaxDrawDist: number;
 
     // Contêineres regionais com poda hierárquica
-    private readonly usCoastRoot: Node3D;
-    private readonly ukCoastRoot: Node3D;
-    private readonly franceCoastRoot: Node3D;
+    private readonly coastRoot: Node3D;
+    private readonly lorientHarborRoot: Node3D;
     private readonly dynamicHarborRoot: Node3D;
 
     private readonly harborBuoys: HarborBuoy[] = [];
+    private readonly harborColliders: Array<{ x: number; z: number; radius: number }> = [];
     private readonly dockRingSegments: Node3D[] = [];
     private readonly rotatingBeacons: RotatingBeacon[] = [];
 
     // Primitivas 2D de colisão costeira no plano XZ
-    private readonly landBoxes: LandAABB[] = [];
-    private readonly landCircles: LandCircle[] = [];
     private readonly projectileObstacles: ObstacleCircle[] = [];
+    private readonly collisionOut: TheaterCollisionOut = {
+        collided: false,
+        x: 0,
+        z: 0,
+        normalX: 0,
+        normalZ: 0,
+        penetration: 0
+    };
 
-    constructor(world: ArcadeWorld3D) {
+    constructor(world: ArcadeWorld3D, theater: TheaterConfig = NORTH_ATLANTIC_THEATER) {
         this.world = world;
+        this.theater = theater;
         // Alinhado logo além de fogFarSurface para que blocos surjam 100% dissolvidos na névoa e tenham custo zero em alto-mar
         this.blockMaxDrawDist = world.fogFarSurface + 180;
 
+        const proj = theater.colliders.projectileObstacles;
+        for (let i = 0; i < proj.length; i += 3) {
+            this.projectileObstacles.push({
+                x: proj[i],
+                z: proj[i + 1],
+                radius: proj[i + 2]
+            });
+        }
+
         this.registerGeometries();
 
-        this.usCoastRoot = world.addContainer(-NorthAtlanticMap3D.HALF_WIDTH - 140, 0, 0);
-        this.usCoastRoot.maxDrawDist = this.blockMaxDrawDist + 1450;
-
-        this.ukCoastRoot = world.addContainer(NorthAtlanticMap3D.HALF_WIDTH + 140, 0, -760);
-        this.ukCoastRoot.maxDrawDist = this.blockMaxDrawDist + 760;
-
-        this.franceCoastRoot = world.addContainer(NorthAtlanticMap3D.HALF_WIDTH + 140, 0, 710);
-        this.franceCoastRoot.maxDrawDist = this.blockMaxDrawDist + 780;
-
+        this.coastRoot = world.addContainer(0, 0, 0);
+        this.lorientHarborRoot = world.addContainer(0, 0, 0);
         this.dynamicHarborRoot = world.addContainer(0, 0, 0);
 
-        this.buildAmericanCoast();
-        this.buildBritishCoast();
-        this.buildFrenchCoastAndLorient();
+        this.buildCoastPolygons3D();
+        this.buildLandmarks3D();
+        this.buildLorientHarbor();
 
         // Congela matrizes 4x4 de todas as massas terrestres estáticas (0 multiplicações de matriz por frame)
-        this.usCoastRoot.freezeStaticSubtree();
-        this.ukCoastRoot.freezeStaticSubtree();
-        this.franceCoastRoot.freezeStaticSubtree();
+        this.coastRoot.freezeStaticSubtree();
+        this.lorientHarborRoot.freezeStaticSubtree();
     }
 
     public setHiddenInDeep(isDeep: boolean): void {
-        this.usCoastRoot.visible = !isDeep;
-        this.ukCoastRoot.visible = !isDeep;
-        this.franceCoastRoot.visible = !isDeep;
+        this.coastRoot.visible = !isDeep;
+        this.lorientHarborRoot.visible = !isDeep;
         this.dynamicHarborRoot.visible = !isDeep;
     }
 
@@ -135,73 +149,40 @@ export class NorthAtlanticMap3D {
 
     /** Determina a zona tática atual do Atlântico Norte a partir de `(x, z)`. */
     public getZoneAt(x: number, z: number): { id: AtlanticZoneId; label: string } {
-        if (this.isInsideLorientSafeZone(x, z)) {
-            return {
-                id: 'LORIENT_HARBOR',
-                label: this.isInsideLorientDock(x, z)
-                    ? 'BASE DE LORIENT (KEROMAN)'
-                    : 'BAY OF BISCAY • LORIENT'
-            };
-        }
-        if (x < NorthAtlanticMap3D.ZONE_WEST_X) {
-            return { id: 'US_COAST', label: 'US COAST' };
-        }
-        if (x > NorthAtlanticMap3D.ZONE_EAST_X) {
-            return { id: 'BISCAY_CHANNEL', label: 'BAY OF BISCAY / CHANNEL' };
-        }
-        return { id: 'MID_ATLANTIC', label: 'MID-ATLANTIC GAP' };
+        return this.theater.harbors.length > 0
+            ? getTheaterZoneAt(this.theater, x, z)
+            : getAtlanticZoneAt(x, z);
     }
 
     public getDistanceToLorient(x: number, z: number): number {
-        return Math.hypot(
-            NorthAtlanticMap3D.LORIENT_DOCK_X - x,
-            NorthAtlanticMap3D.LORIENT_DOCK_Z - z
-        );
+        const h = this.theater.harbors[0];
+        const dx = (h ? h.dockX : NorthAtlanticMap3D.LORIENT_DOCK_X) - x;
+        const dz = (h ? h.dockZ : NorthAtlanticMap3D.LORIENT_DOCK_Z) - z;
+        return Math.hypot(dx, dz);
     }
 
     public getBearingToLorientDeg(x: number, z: number): number {
-        const dx = NorthAtlanticMap3D.LORIENT_DOCK_X - x;
-        const dz = NorthAtlanticMap3D.LORIENT_DOCK_Z - z;
+        const h = this.theater.harbors[0];
+        const dx = (h ? h.dockX : NorthAtlanticMap3D.LORIENT_DOCK_X) - x;
+        const dz = (h ? h.dockZ : NorthAtlanticMap3D.LORIENT_DOCK_Z) - z;
         return Phaser.Math.Wrap(Phaser.Math.RadToDeg(Math.atan2(dx, -dz)), 0, 360);
     }
 
     public isInsideLorientSafeZone(x: number, z: number, extraMarginM = 0): boolean {
-        const r = NorthAtlanticMap3D.LORIENT_SAFE_RADIUS_M + extraMarginM;
-        const dx = x - NorthAtlanticMap3D.LORIENT_DOCK_X;
-        const dz = z - NorthAtlanticMap3D.LORIENT_DOCK_Z;
-        return dx * dx + dz * dz <= r * r;
+        return this.theater.harbors.length > 0
+            ? isInsideTheaterHarborSafeZone(this.theater, x, z, extraMarginM)
+            : isInsideLorientSafeZone(x, z, extraMarginM);
     }
 
     public isInsideLorientDock(x: number, z: number): boolean {
-        const r = NorthAtlanticMap3D.LORIENT_DOCK_RADIUS_M;
-        const dx = x - NorthAtlanticMap3D.LORIENT_DOCK_X;
-        const dz = z - NorthAtlanticMap3D.LORIENT_DOCK_Z;
-        return dx * dx + dz * dz <= r * r;
+        return this.theater.harbors.length > 0
+            ? isInsideTheaterHarborDock(this.theater, x, z)
+            : isInsideLorientDock(x, z);
     }
 
     /** Verifica se um ponto `(x, z)` está sobre terra firme (para impacto de projéteis/torpedos e spawn seguro). */
     public isPointOnLand(x: number, z: number, margin = 0): boolean {
-        for (let i = 0; i < this.landBoxes.length; i++) {
-            const b = this.landBoxes[i];
-            if (
-                x >= b.minX - margin &&
-                x <= b.maxX + margin &&
-                z >= b.minZ - margin &&
-                z <= b.maxZ + margin
-            ) {
-                return true;
-            }
-        }
-        for (let i = 0; i < this.landCircles.length; i++) {
-            const c = this.landCircles[i];
-            const dx = x - c.x;
-            const dz = z - c.z;
-            const r = c.radius + margin;
-            if (dx * dx + dz * dz <= r * r) {
-                return true;
-            }
-        }
-        return false;
+        return isPointOnTheaterLand(this.theater, x, z, margin);
     }
 
     /**
@@ -214,73 +195,19 @@ export class NorthAtlanticMap3D {
         radius: number,
         includeBuoys = false
     ): CoastalCollisionResult {
-        let curX = x;
-        let curZ = z;
-        let collided = false;
-        let bestPen = 0;
-        let normX = 0;
-        let normZ = 0;
+        const res = resolveTheaterCircleCollision(this.theater, x, z, radius, this.collisionOut);
+        let curX = res.x;
+        let curZ = res.z;
+        let collided = res.collided;
+        let normalX = res.normalX;
+        let normalZ = res.normalZ;
+        let penetration = res.penetration;
 
-        for (let i = 0; i < this.landBoxes.length; i++) {
-            const b = this.landBoxes[i];
-            const closestX = Phaser.Math.Clamp(curX, b.minX, b.maxX);
-            const closestZ = Phaser.Math.Clamp(curZ, b.minZ, b.maxZ);
-            const dx = curX - closestX;
-            const dz = curZ - closestZ;
-            const distSq = dx * dx + dz * dz;
-
-            if (distSq < radius * radius) {
-                collided = true;
-                if (distSq > 1e-6) {
-                    const dist = Math.sqrt(distSq);
-                    const pen = radius - dist;
-                    const nx = dx / dist;
-                    const nz = dz / dist;
-                    curX += nx * pen;
-                    curZ += nz * pen;
-                    if (pen > bestPen) {
-                        bestPen = pen;
-                        normX = nx;
-                        normZ = nz;
-                    }
-                } else {
-                    // Centro dentro do AABB: empurra pela borda mais próxima em direção ao oceano
-                    const penLeft = Math.abs(curX - b.minX);
-                    const penRight = Math.abs(b.maxX - curX);
-                    const penTop = Math.abs(curZ - b.minZ);
-                    const penBottom = Math.abs(b.maxZ - curZ);
-                    const minSide = Math.min(penLeft, penRight, penTop, penBottom);
-
-                    let nx = 0;
-                    let nz = 0;
-                    if (minSide === penLeft) {
-                        curX = b.minX - radius;
-                        nx = -1;
-                    } else if (minSide === penRight) {
-                        curX = b.maxX + radius;
-                        nx = 1;
-                    } else if (minSide === penTop) {
-                        curZ = b.minZ - radius;
-                        nz = -1;
-                    } else {
-                        curZ = b.maxZ + radius;
-                        nz = 1;
-                    }
-                    const pen = minSide + radius;
-                    if (pen > bestPen) {
-                        bestPen = pen;
-                        normX = nx;
-                        normZ = nz;
-                    }
-                }
-            }
-        }
-
-        for (let i = 0; i < this.landCircles.length; i++) {
-            const c = this.landCircles[i];
-            const minDist = c.radius + radius;
-            const dx = curX - c.x;
-            const dz = curZ - c.z;
+        for (let i = 0; i < this.harborColliders.length; i++) {
+            const hc = this.harborColliders[i];
+            const minDist = hc.radius + radius;
+            const dx = curX - hc.x;
+            const dz = curZ - hc.z;
             const distSq = dx * dx + dz * dz;
             if (distSq < minDist * minDist && distSq > 1e-6) {
                 const dist = Math.sqrt(distSq);
@@ -290,10 +217,10 @@ export class NorthAtlanticMap3D {
                 curX += nx * pen;
                 curZ += nz * pen;
                 collided = true;
-                if (pen > bestPen) {
-                    bestPen = pen;
-                    normX = nx;
-                    normZ = nz;
+                if (pen > penetration) {
+                    penetration = pen;
+                    normalX = nx;
+                    normalZ = nz;
                 }
             }
         }
@@ -318,9 +245,9 @@ export class NorthAtlanticMap3D {
             collided,
             x: curX,
             z: curZ,
-            normalX: normX,
-            normalZ: normZ,
-            penetration: bestPen
+            normalX,
+            normalZ,
+            penetration
         };
     }
 
@@ -382,324 +309,223 @@ export class NorthAtlanticMap3D {
     // (Toda base desce abaixo de y = -6m e toda superfície seca fica acima de y = +1.6m)
     // =========================================================================
 
-    private buildAmericanCoast(): void {
-        const shoreX = -NorthAtlanticMap3D.HALF_WIDTH; // -1512 m
-        const rootOriginX = this.usCoastRoot.x;
+    private buildLorientHarbor(): void {
+        const harbor = this.theater.harbors[0];
+        const dockX = harbor ? harbor.dockX : NorthAtlanticMap3D.LORIENT_DOCK_X;
+        const dockZ = harbor ? harbor.dockZ : NorthAtlanticMap3D.LORIENT_DOCK_Z;
+        const headingDeg = harbor?.headingDeg ?? 225;
+        const rad = Phaser.Math.DegToRad(headingDeg);
+        // Vetor que aponta para o mar aberto a partir da doca
+        const seaX = Math.sin(rad);
+        const seaZ = -Math.cos(rad);
+        // Vetor perpendicular (bombordo/estibordo do canal)
+        const perpX = -seaZ;
+        const perpZ = seaX;
 
-        // Colisão continental principal a oeste da praia
-        this.landBoxes.push({
-            minX: shoreX - 950,
-            maxX: shoreX - 18,
-            minZ: -1450,
-            maxZ: 1450
-        });
+        // Complexo de Bunkers Keroman (Lorient, 1942) avançado para a linha d'água com eixo local -X voltado para o mar
+        const bunkerGroup = new Node3D(null)
+            .setPosition(dockX + seaX * 36, 0, dockZ + seaZ * 36)
+            .setRotation(0, -rad - Math.PI * 0.5, 0);
+        bunkerGroup.maxDrawDist = this.blockMaxDrawDist;
+        bunkerGroup.cullRadius = 290;
 
-        const sandColors = [0xc9b37e, 0xbfa872, 0xd1bc88];
-        const hillColors = [0x536a3c, 0x485e34, 0x5f7545, 0x3f542e];
-
-        // 11 blocos costeiros Norte–Sul (~245m cada) agrupados no contêiner da Costa Americana
-        const segmentCount = 11;
-        const zStart = -1350;
-        const segLen = 2700 / segmentCount;
-
-        for (let i = 0; i < segmentCount; i++) {
-            const z0 = zStart + i * segLen;
-            const zm = z0 + segLen * 0.5;
-            // Ondulação orgânica da linha de costa (±28m)
-            const capeOffset = Math.sin(i * 1.35) * 26 + Math.cos(i * 0.7) * 14;
-            const segShoreWorldX = shoreX + capeOffset;
-            const localX = segShoreWorldX - rootOriginX;
-
-            // Faixa de areia costeira (y = -6.5m até +1.85m: sempre seca acima das ondas)
-            const beachW = 92;
-            const beach = new Node3D('map-unit-box', sandColors[i % sandColors.length])
-                .setPosition(localX - beachW * 0.5, (-6.5 + 1.85) * 0.5, zm)
-                .setScale(beachW, 1.85 - -6.5, segLen + 14);
-            beach.maxDrawDist = this.blockMaxDrawDist;
-            beach.cullRadius = 175;
-            this.usCoastRoot.add(beach);
-
-            // Colina baixa verde-oliva imediatamente atrás da praia (y = -6.5m até +11..19m)
-            const hillH = 11 + ((i * 5) % 9);
-            const hillW = 190;
-            const foreHill = new Node3D('map-hill-prism', hillColors[i % hillColors.length])
-                .setPosition(localX - 58 - hillW * 0.5, 0, zm)
-                .setScale(hillW, hillH / 14, segLen + 26);
-            foreHill.maxDrawDist = this.blockMaxDrawDist;
-            foreHill.cullRadius = 210;
-            this.usCoastRoot.add(foreHill);
-
-            // Segunda crista interior mais alta dando profundidade continental (y = -6.5m até +18..28m)
-            const backH = 19 + ((i * 7) % 10);
-            const backHill = new Node3D('map-hill-prism', hillColors[(i + 2) % hillColors.length])
-                .setPosition(localX - 210 - 150, 0, zm + 24)
-                .setScale(290, backH / 14, segLen + 45);
-            backHill.maxDrawDist = this.blockMaxDrawDist;
-            backHill.cullRadius = 260;
-            this.usCoastRoot.add(backHill);
-
-            // Promontório circular de colisão nas pontas mais avançadas
-            if (capeOffset > 10) {
-                const cx = segShoreWorldX - 24;
-                this.landCircles.push({ x: cx, z: zm, radius: 42 });
-                this.projectileObstacles.push({ x: cx, z: zm, radius: 38 });
-            }
-        }
-
-        // 2 Faróis Low-Poly icônicos na Costa Americana (Norte e Sul)
-        this.addLighthouse(
-            this.usCoastRoot,
-            shoreX + 12,
-            -420,
-            0xe9eef2,
-            0xb83a30,
-            1.15
-        );
-        this.addLighthouse(
-            this.usCoastRoot,
-            shoreX + 16,
-            370,
-            0xf0ede4,
-            0x242c34,
-            -0.95
-        );
-    }
-
-    private buildBritishCoast(): void {
-        const shoreX = NorthAtlanticMap3D.HALF_WIDTH; // +1512 m
-        const rootOriginX = this.ukCoastRoot.x;
-        const rootOriginZ = this.ukCoastRoot.z;
-
-        // Massa continental britânica (Norte do Canal da Mancha: z de -1420 até -215)
-        this.landBoxes.push({
-            minX: shoreX + 14,
-            maxX: shoreX + 960,
-            minZ: -1450,
-            maxZ: -225
-        });
-
-        const chalkColors = [0xdde3e8, 0xd1d9df, 0xe5eaee];
-        const turfColors = [0x4e7142, 0x587c4b, 0x45663a];
-
-        const zMin = -1360;
-        const zMax = -220;
-        const segCount = 6;
-        const segLen = (zMax - zMin) / segCount;
-
-        for (let i = 0; i < segCount; i++) {
-            const z0 = zMin + i * segLen;
-            const zmWorld = z0 + segLen * 0.5;
-            const zmLocal = zmWorld - rootOriginZ;
-            const jut = Math.cos(i * 1.2) * 22;
-            const cliffFaceWorldX = shoreX + jut;
-            const localX = cliffFaceWorldX - rootOriginX;
-
-            const cliffTopY = 26 + ((i * 5) % 11); // 26m a 36m (falésias altas estilo Dover/Cornualha)
-            const cliffDepthX = 165;
-
-            // Parede vertical clara/esbranquiçada da falésia (base y = -8m até cliffTopY)
-            const chalkBlock = new Node3D('map-cliff-block', chalkColors[i % chalkColors.length])
-                .setPosition(localX + cliffDepthX * 0.5, 0, zmLocal)
-                .setScale(cliffDepthX, cliffTopY / 24, segLen + 16);
-            chalkBlock.maxDrawDist = this.blockMaxDrawDist;
-            chalkBlock.cullRadius = 210;
-            this.ukCoastRoot.add(chalkBlock);
-
-            // Topo gramado verde britânico acima da falésia (sempre muito acima das ondas)
-            const turfCap = new Node3D('map-unit-box', turfColors[i % turfColors.length])
-                .setPosition(localX + cliffDepthX * 0.5 + 16, cliffTopY + 1.8, zmLocal)
-                .setScale(cliffDepthX + 26, 3.6, segLen + 12);
-            turfCap.maxDrawDist = this.blockMaxDrawDist;
-            turfCap.cullRadius = 210;
-            this.ukCoastRoot.add(turfCap);
-
-            // Planalto interior britânico
-            const downs = new Node3D('map-hill-prism', turfColors[(i + 1) % turfColors.length])
-                .setPosition(localX + 290, 0, zmLocal)
-                .setScale(280, (cliffTopY + 10) / 14, segLen + 35);
-            downs.maxDrawDist = this.blockMaxDrawDist;
-            downs.cullRadius = 250;
-            this.ukCoastRoot.add(downs);
-
-            this.landCircles.push({ x: cliffFaceWorldX + 26, z: zmWorld, radius: 44 });
-            this.projectileObstacles.push({ x: cliffFaceWorldX + 22, z: zmWorld, radius: 40 });
-        }
-
-        // Ponta sudoeste rochosa da Cornualha (Land's End) marcando a entrada norte do Canal
-        const headWorldX = shoreX - 8;
-        const headWorldZ = -222;
-        const headland = new Node3D('map-cliff-block', 0x8b96a0)
-            .setPosition(headWorldX - rootOriginX + 42, 0, headWorldZ - rootOriginZ)
-            .setScale(88, 19 / 24, 78);
-        headland.maxDrawDist = this.blockMaxDrawDist;
-        headland.cullRadius = 120;
-        this.ukCoastRoot.add(headland);
-
-        this.landCircles.push({ x: headWorldX + 34, z: headWorldZ, radius: 48 });
-        this.projectileObstacles.push({ x: headWorldX + 34, z: headWorldZ, radius: 45 });
-
-        this.addLighthouse(
-            this.ukCoastRoot,
-            headWorldX + 16,
-            headWorldZ - 8,
-            0xf0f4f7,
-            0xc83e34,
-            1.45
-        );
-    }
-
-    private buildFrenchCoastAndLorient(): void {
-        const shoreX = NorthAtlanticMap3D.HALF_WIDTH; // +1512 m
-        const bayZ = NorthAtlanticMap3D.LORIENT_BAY_Z; // +450 m
-        const bayHalfSpanZ = 135; // Baía aberta entre z = +315 e z = +585
-        const bayQuayWorldX = shoreX + 126; // +1638 m (parede do cais dos bunkers Keroman)
-
-        const rootOriginX = this.franceCoastRoot.x;
-        const rootOriginZ = this.franceCoastRoot.z;
-
-        // Colisão costeira da Bretanha ao Norte da baía de Lorient (z = +95 .. +315)
-        this.landBoxes.push({
-            minX: shoreX + 10,
-            maxX: shoreX + 950,
-            minZ: 95,
-            maxZ: bayZ - bayHalfSpanZ
-        });
-        // Colisão costeira ao Sul da baía de Lorient (z = +585 .. +1450)
-        this.landBoxes.push({
-            minX: shoreX + 10,
-            maxX: shoreX + 950,
-            minZ: bayZ + bayHalfSpanZ,
-            maxZ: 1450
-        });
-        // Colisão do fundo da baía / cais dos bunkers Keroman (x >= bayQuayWorldX)
-        this.landBoxes.push({
-            minX: bayQuayWorldX,
-            maxX: shoreX + 950,
-            minZ: bayZ - bayHalfSpanZ - 20,
-            maxZ: bayZ + bayHalfSpanZ + 20
-        });
-
-        // 1. Falésias rochosas baixas da Bretanha ao Norte da baía (z = +95 .. +315)
-        this.addFrenchRockySection(shoreX, 100, bayZ - bayHalfSpanZ, 2);
-
-        // 2. Costa rochosa ao Sul da baía (z = +585 .. +1365)
-        this.addFrenchRockySection(shoreX, bayZ + bayHalfSpanZ, 1365, 5);
-
-        // 3. Molhes/quebra-mares de proteção flanqueando a boca da baía de Lorient (y = -7m até +3.4m)
-        for (const side of [-1, 1] as const) {
-            const moleZ = bayZ + side * (bayHalfSpanZ - 8);
-            const moleWorldX = shoreX - 16;
-            const mole = new Node3D('map-unit-box', 0x566068)
-                .setPosition(moleWorldX - rootOriginX + 36, (-7 + 3.4) * 0.5, moleZ - rootOriginZ)
-                .setScale(92, 10.4, 22);
-            mole.maxDrawDist = this.blockMaxDrawDist;
-            mole.cullRadius = 95;
-
-            // Farolete de entrada do molhe
-            const post = new Node3D('map-cyl-8', 0x2b333a)
-                .setPosition(moleWorldX - rootOriginX - 4, 4.9, moleZ - rootOriginZ)
-                .setScale(1.1, 3.2, 1.1);
-            post.maxDrawDist = 1100;
-            const lampColor = side < 0 ? 0xff5e52 : 0x5cff98;
-            const lamp = new Node3D('map-cyl-8', lampColor)
-                .setPosition(moleWorldX - rootOriginX - 4, 6.8, moleZ - rootOriginZ)
-                .setScale(1.35, 1.1, 1.35);
-            lamp.unlit = true;
-            lamp.maxDrawDist = 1350;
-
-            this.franceCoastRoot.add([mole, post, lamp]);
-            this.landCircles.push({ x: moleWorldX + 18, z: moleZ, radius: 20 });
-            this.projectileObstacles.push({ x: moleWorldX + 18, z: moleZ, radius: 18 });
-        }
-
-        // 4. Cais de concreto e Complexo de Bunkers Keroman (Lorient) no fundo da baía
-        const quayLocalX = bayQuayWorldX - rootOriginX;
-        const bayLocalZ = bayZ - rootOriginZ;
-
-        // Plataforma do cais (y = -8m até +2.4m)
-        const quayPlatform = new Node3D('map-unit-box', 0x62696e)
-            .setPosition(quayLocalX + 120, (-8 + 2.4) * 0.5, bayLocalZ)
-            .setScale(240, 10.4, bayHalfSpanZ * 2 + 40);
+        // 1. Cais principal e molhes laterais (bombordo/estibordo) com balizadores de entrada
+        const quayPlatform = new Node3D('map-unit-box', 0x5e666c)
+            .setPosition(62, (-8 + 2.4) * 0.5, 0)
+            .setScale(156, 10.4, 240);
         quayPlatform.maxDrawDist = this.blockMaxDrawDist;
-        quayPlatform.cullRadius = 230;
+        quayPlatform.cullRadius = 210;
+        bunkerGroup.add(quayPlatform);
 
-        // Colinas suaves interiores da França atrás da base de Lorient
-        const inlandBackdrop = new Node3D('map-hill-prism', 0x4b5c42)
-            .setPosition(quayLocalX + 310, 0, bayLocalZ)
-            .setScale(280, 19 / 14, bayHalfSpanZ * 2 + 120);
-        inlandBackdrop.maxDrawDist = this.blockMaxDrawDist;
-        inlandBackdrop.cullRadius = 260;
+        for (const side of [-1, 1] as const) {
+            const moleZ = side * 106;
+            const mole = new Node3D('map-unit-box', 0x596167)
+                .setPosition(28, (-8 + 2.6) * 0.5, moleZ)
+                .setScale(108, 10.6, 22);
+            mole.maxDrawDist = this.blockMaxDrawDist;
+            mole.cullRadius = 120;
+            bunkerGroup.add(mole);
 
-        // Bloco principal monumental de concreto armado Keroman I/III (y = -6m até +17.5m)
-        const bunkerW = 108;
+            // Cabeço de amarração + farolete de entrada do molhe
+            const beaconPost = new Node3D('map-cyl-8', 0x3b4248)
+                .setPosition(-22, 4.4, moleZ)
+                .setScale(1.6, 3.6, 1.6);
+            beaconPost.maxDrawDist = 1350;
+            const beaconLamp = new Node3D('map-cyl-8', side < 0 ? 0xff6b5e : 0x6dff9e)
+                .setPosition(-22, 6.7, moleZ)
+                .setScale(1.8, 1.3, 1.8);
+            beaconLamp.unlit = true;
+            beaconLamp.maxDrawDist = 1350;
+            bunkerGroup.add([beaconPost, beaconLamp]);
+        }
+
+        // 2. Núcleo traseiro do bunker + 5 pilares divisores (4 docas molhadas recuadas)
         const bunkerLenZ = 176;
-        const bunkerBody = new Node3D('map-unit-box', 0x787f84)
-            .setPosition(quayLocalX + 58, (-6 + 15.6) * 0.5, bayLocalZ)
-            .setScale(bunkerW, 21.6, bunkerLenZ);
-        bunkerBody.maxDrawDist = this.blockMaxDrawDist;
-        bunkerBody.cullRadius = 180;
+        const bunkerRearCore = new Node3D('map-unit-box', 0x687076)
+            .setPosition(85, (-6 + 15.8) * 0.5, 0)
+            .setScale(54, 21.8, bunkerLenZ);
+        bunkerRearCore.maxDrawDist = this.blockMaxDrawDist;
+        bunkerRearCore.cullRadius = 180;
+        bunkerGroup.add(bunkerRearCore);
 
-        // Laje superior anti-bomba espessa saliente ("Fangrost" Keroman, y = +15.6m até +19.4m)
-        const bunkerRoof = new Node3D('map-unit-box', 0x8a9196)
-            .setPosition(quayLocalX + 56, 17.5, bayLocalZ)
-            .setScale(bunkerW + 10, 3.8, bunkerLenZ + 8);
-        bunkerRoof.maxDrawDist = this.blockMaxDrawDist;
-        bunkerRoof.cullRadius = 185;
-
-        this.franceCoastRoot.add([quayPlatform, inlandBackdrop, bunkerBody, bunkerRoof]);
-
-        // 4 Baias escuras (alvéolos de U-Boot) voltadas para Oeste na linha d'água + pilares de concreto
         const penCount = 4;
         const penSpacingZ = 38;
-        const startPenZ = bayLocalZ - ((penCount - 1) * penSpacingZ) * 0.5;
+        const pierCount = penCount + 1;
+        const startPierZ = -((pierCount - 1) * penSpacingZ) * 0.5;
+        for (let i = 0; i < pierCount; i++) {
+            const pz = startPierZ + i * penSpacingZ;
+            const pier = new Node3D('map-unit-box', 0x5b6369)
+                .setPosition(31, (-6 + 15.8) * 0.5, pz)
+                .setScale(54, 21.8, 13);
+            pier.maxDrawDist = this.blockMaxDrawDist;
+            pier.cullRadius = 90;
+            bunkerGroup.add(pier);
+        }
+
+        // 4 baias recuadas com interior escuro, verga blindada chanfrada e lâmpada industrial
+        const startPenZ = -((penCount - 1) * penSpacingZ) * 0.5;
         for (let p = 0; p < penCount; p++) {
             const pz = startPenZ + p * penSpacingZ;
-            const darkPortal = new Node3D('map-unit-box', 0x131b21)
-                .setPosition(quayLocalX + 3.2, 4.2, pz)
-                .setScale(5.5, 11.2, 22);
-            darkPortal.maxDrawDist = 1350;
-            darkPortal.cullRadius = 28;
+            const darkInterior = new Node3D('map-unit-box', 0x11181e)
+                .setPosition(56, 4.6, pz)
+                .setScale(6, 11.4, 24);
+            darkInterior.maxDrawDist = 1400;
+            darkInterior.cullRadius = 30;
+
+            const blastLintel = new Node3D('map-unit-box', 0x3d444b)
+                .setPosition(10, 12.6, pz)
+                .setScale(14, 4.6, 25);
+            blastLintel.maxDrawDist = 1400;
+            blastLintel.cullRadius = 30;
 
             const lintelLamp = new Node3D('map-unit-box', 0xffd98a)
-                .setPosition(quayLocalX + 1.2, 10.6, pz)
-                .setScale(2.2, 0.9, 6.5);
+                .setPosition(2.5, 11.4, pz)
+                .setScale(1.6, 0.9, 7.5);
             lintelLamp.unlit = true;
-            lintelLamp.maxDrawDist = 1200;
+            lintelLamp.maxDrawDist = 1250;
 
-            this.franceCoastRoot.add([darkPortal, lintelLamp]);
+            bunkerGroup.add([darkInterior, blastLintel, lintelLamp]);
         }
 
-        // Torreta de comando / Flak no teto do bunker Keroman
-        const flakTower = new Node3D('map-cyl-8', 0x6b7277)
-            .setPosition(quayLocalX + 26, 22.0, bayLocalZ - 58)
-            .setScale(8.5, 5.4, 8.5);
-        flakTower.maxDrawDist = 1350;
-        const radarMast = new Node3D('map-cyl-8', 0x3b434a)
-            .setPosition(quayLocalX + 26, 27.5, bayLocalZ - 58)
-            .setScale(1.1, 8.0, 1.1);
-        radarMast.maxDrawDist = 1100;
-        this.franceCoastRoot.add([flakTower, radarMast]);
+        // 3. Teto bomb-proof escalonado (Fangrost) com nervuras longitudinais e parapeito
+        const bunkerRoof = new Node3D('map-unit-box', 0x7b8389)
+            .setPosition(58, 17.6, 0)
+            .setScale(116, 3.6, bunkerLenZ + 8);
+        bunkerRoof.maxDrawDist = this.blockMaxDrawDist;
+        bunkerRoof.cullRadius = 185;
+        bunkerGroup.add(bunkerRoof);
 
-        this.projectileObstacles.push(
-            { x: bayQuayWorldX + 28, z: bayZ - 55, radius: 42 },
-            { x: bayQuayWorldX + 28, z: bayZ + 55, radius: 42 }
-        );
+        for (let r = -2; r <= 2; r++) {
+            const rib = new Node3D('map-unit-box', 0x6f777d)
+                .setPosition(58, 20.1, r * 34)
+                .setScale(112, 1.5, 8);
+            rib.maxDrawDist = 1450;
+            bunkerGroup.add(rib);
+        }
 
-        // 5. Canal de entrada sinalizado pelas bóias reaproveitadas do protótipo
-        const channelGateXs = [shoreX - 285, shoreX - 190, shoreX - 95];
+        const parapetFront = new Node3D('map-unit-box', 0x555d63)
+            .setPosition(1.5, 20.1, 0)
+            .setScale(3.2, 1.6, bunkerLenZ + 8);
+        parapetFront.maxDrawDist = 1450;
+        bunkerGroup.add(parapetFront);
+
+        // 4. Duas posições octogonais de Flak nos cantos frontais do teto + torre de comando/rádio
+        for (const side of [-1, 1] as const) {
+            const fz = side * 68;
+            const flakBase = new Node3D('map-cyl-8', 0x636b70)
+                .setPosition(14, 21.4, fz)
+                .setScale(7.5, 3.8, 7.5);
+            flakBase.maxDrawDist = 1350;
+            const flakMount = new Node3D('map-cyl-8', 0x2c3339)
+                .setPosition(14, 24.0, fz)
+                .setScale(2.6, 1.8, 2.6);
+            flakMount.maxDrawDist = 1200;
+            const flakBarrel = new Node3D('map-unit-box', 0x22282d)
+                .setPosition(10.5, 25.0, fz)
+                .setRotation(0, 0, -0.35)
+                .setScale(6.8, 0.55, 0.55);
+            flakBarrel.maxDrawDist = 1200;
+            bunkerGroup.add([flakBase, flakMount, flakBarrel]);
+        }
+
+        const cmdTower = new Node3D('map-unit-box', 0x5e666c)
+            .setPosition(28, 22.8, -18)
+            .setScale(16, 7.0, 22);
+        cmdTower.maxDrawDist = 1350;
+        const cmdSlit = new Node3D('map-unit-box', 0xffe099)
+            .setPosition(19.8, 24.2, -18)
+            .setScale(0.8, 1.1, 14);
+        cmdSlit.unlit = true;
+        cmdSlit.maxDrawDist = 1200;
+        const radioMast = new Node3D('map-cyl-8', 0x3b434a)
+            .setPosition(28, 30.8, -18)
+            .setScale(1.0, 9.5, 1.0);
+        radioMast.maxDrawDist = 1150;
+        const yardarm = new Node3D('map-unit-box', 0x3b434a)
+            .setPosition(28, 33.2, -18)
+            .setScale(0.6, 0.6, 10);
+        yardarm.maxDrawDist = 1150;
+        bunkerGroup.add([cmdTower, cmdSlit, radioMast, yardarm]);
+
+        // 5. Guindaste portuário (Hafenkran) no molhe de estibordo + tanques de diesel/oficina a bombordo
+        const cranePedestal = new Node3D('map-cyl-8', 0x4b5359)
+            .setPosition(4, 6.2, 106)
+            .setScale(3.6, 7.2, 3.6);
+        cranePedestal.maxDrawDist = 1300;
+        const craneCab = new Node3D('map-unit-box', 0x3d444b)
+            .setPosition(4, 11.2, 106)
+            .setScale(7.5, 4.2, 5.5);
+        craneCab.maxDrawDist = 1300;
+        const craneJib = new Node3D('map-unit-box', 0x665040)
+            .setPosition(-2, 14.2, 106)
+            .setRotation(0, 0, -0.48)
+            .setScale(16, 1.2, 1.2);
+        craneJib.maxDrawDist = 1300;
+        bunkerGroup.add([cranePedestal, craneCab, craneJib]);
+
+        for (let t = 0; t < 2; t++) {
+            const tank = new Node3D('map-cyl-8', 0x6e757a)
+                .setPosition(16 + t * 18, 5.8, -106)
+                .setScale(6.2, 6.8, 6.2);
+            tank.maxDrawDist = 1300;
+            bunkerGroup.add(tank);
+        }
+        const workshop = new Node3D('map-unit-box', 0x50585e)
+            .setPosition(52, 5.2, -106)
+            .setScale(24, 5.6, 14);
+        workshop.maxDrawDist = 1300;
+        bunkerGroup.add(workshop);
+
+        this.lorientHarborRoot.add(bunkerGroup);
+
+        // Colisores circulares sólidos do cais e pilares do bunker Keroman (mantém o anel de docagem livre)
+        const baseX = dockX + seaX * 36;
+        const baseZ = dockZ + seaZ * 36;
+        for (let off = -96; off <= 96; off += 32) {
+            this.harborColliders.push({
+                x: baseX - seaX * 20 + perpX * off,
+                z: baseZ - seaZ * 20 + perpZ * off,
+                radius: 20
+            });
+        }
+
+        // Canal de entrada sinalizado por bóias alinhadas com headingDeg
+        const channelDists = [140, 260, 380];
         const halfChannelGap = 46;
-        for (const gx of channelGateXs) {
-            this.createHarborBuoy(gx, bayZ - halfChannelGap, 0xc93b33, 0xff6b5e);
-            this.createHarborBuoy(gx, bayZ + halfChannelGap, 0x2d9e5a, 0x6dff9e);
+        for (const d of channelDists) {
+            const cx = dockX + seaX * d;
+            const cz = dockZ + seaZ * d;
+            this.createHarborBuoy(cx - perpX * halfChannelGap, cz - perpZ * halfChannelGap, 0xc93b33, 0xff6b5e);
+            this.createHarborBuoy(cx + perpX * halfChannelGap, cz + perpZ * halfChannelGap, 0x2d9e5a, 0x6dff9e);
         }
 
-        // 6. Anel visual discreto na água demarcando a zona de atracação/reabastecimento
+        // Anel visual discreto na água demarcando a zona de atracação/reabastecimento
         const segTotal = 16;
         const r = NorthAtlanticMap3D.LORIENT_DOCK_RADIUS_M;
         for (let i = 0; i < segTotal; i++) {
             const ang = (i / segTotal) * Math.PI * 2;
-            const sx = NorthAtlanticMap3D.LORIENT_DOCK_X + Math.cos(ang) * r;
-            const sz = NorthAtlanticMap3D.LORIENT_DOCK_Z + Math.sin(ang) * r;
+            const sx = dockX + Math.cos(ang) * r;
+            const sz = dockZ + Math.sin(ang) * r;
             const seg = new Node3D('map-dock-dash', 0x5ce1e6)
                 .setPosition(sx, 0.18, sz)
                 .setRotation(0, Math.PI * 0.5 - ang, 0);
@@ -712,41 +538,128 @@ export class NorthAtlanticMap3D {
         }
     }
 
-    private addFrenchRockySection(
-        shoreX: number,
-        zStart: number,
-        zEnd: number,
-        segments: number
-    ): void {
-        const rootOriginX = this.franceCoastRoot.x;
-        const rootOriginZ = this.franceCoastRoot.z;
-        const segLen = (zEnd - zStart) / segments;
-        const rockColors = [0x4c565f, 0x57626c, 0x434d56];
-        const heathColors = [0x4b5c41, 0x556649];
+    private buildCoastPolygons3D(): void {
+        const coast = this.theater.coast;
+        const bounds = this.theater.bounds;
+        const zSpan = Math.max(1, bounds.maxZ - bounds.minZ);
 
-        for (let i = 0; i < segments; i++) {
-            const zmWorld = zStart + (i + 0.5) * segLen;
-            const zmLocal = zmWorld - rootOriginZ;
-            const jut = Math.sin(i * 1.6 + zStart * 0.01) * 18;
-            const faceWorldX = shoreX + jut;
-            const localX = faceWorldX - rootOriginX;
+        const jitterColor = (hex: number, factor: number): number => {
+            const r = Phaser.Math.Clamp(Math.round(((hex >> 16) & 0xff) * factor), 0, 255);
+            const g = Phaser.Math.Clamp(Math.round(((hex >> 8) & 0xff) * factor), 0, 255);
+            const b = Phaser.Math.Clamp(Math.round((hex & 0xff) * factor), 0, 255);
+            return (r << 16) | (g << 8) | b;
+        };
 
-            const rockTopY = 8.5 + ((i * 3) % 6); // Costa rochosa mais baixa (8.5m a 13.5m)
-            const rockBlock = new Node3D('map-cliff-block', rockColors[i % rockColors.length])
-                .setPosition(localX + 75, 0, zmLocal)
-                .setScale(150, rockTopY / 24, segLen + 14);
-            rockBlock.maxDrawDist = this.blockMaxDrawDist;
-            rockBlock.cullRadius = 195;
+        for (let i = 0; i < coast.length; i++) {
+            const poly = coast[i];
+            const bbox = poly.bbox;
+            const cx = (bbox[0] + bbox[2]) * 0.5;
+            const cz = (bbox[1] + bbox[3]) * 0.5;
+            const halfW = (bbox[2] - bbox[0]) * 0.5;
+            const halfD = (bbox[3] - bbox[1]) * 0.5;
+            const cullRadius = Math.hypot(halfW, halfD) + 12;
 
-            const heathHill = new Node3D('map-hill-prism', heathColors[i % heathColors.length])
-                .setPosition(localX + 235, 0, zmLocal)
-                .setScale(240, (rockTopY + 7) / 14, segLen + 28);
-            heathHill.maxDrawDist = this.blockMaxDrawDist;
-            heathHill.cullRadius = 230;
+            const approxLat = 57.9313 - ((cz - bounds.minZ) / zSpan) * (57.9313 - 41.4558);
 
-            this.franceCoastRoot.add([rockBlock, heathHill]);
-            this.landCircles.push({ x: faceWorldX + 24, z: zmWorld, radius: 36 });
-            this.projectileObstacles.push({ x: faceWorldX + 20, z: zmWorld, radius: 32 });
+            let shoreColor: number;
+            let topColor: number;
+            let baseTopY: number;
+            let reliefAmp: number;
+            let shoreTopY: number;
+            let shoreInsetM: number;
+            let upperInsetM: number;
+
+            if (poly.isArctic || approxLat >= 58) {
+                // Groenlândia / extremo norte: ardósia escura na encosta, topos nevados foscos
+                shoreColor = 0x46525c;
+                topColor = 0xd4e0e8;
+                baseTopY = 20.0;
+                reliefAmp = 7.0;
+                shoreTopY = 4.8;
+                shoreInsetM = 14;
+                upperInsetM = 24;
+            } else if (cx >= -300 && approxLat >= 49.0) {
+                // Irlanda / UK / Canal: falésias cinza-escuras com topo verde-musgo/oliva
+                shoreColor = 0x545d63;
+                topColor = 0x4d663c;
+                baseTopY = 13.0;
+                reliefAmp = 4.8;
+                shoreTopY = 3.2;
+                shoreInsetM = 12;
+                upperInsetM = 20;
+            } else if (cx >= -300) {
+                // Bretanha / Lorient / Biscaia: costa mais baixa e verde-oliva/arenosa
+                shoreColor = poly.kind === 0 ? 0x8e8368 : 0x6b6a5d;
+                topColor = 0x637347;
+                baseTopY = 7.5;
+                reliefAmp = 3.0;
+                shoreTopY = 1.6;
+                shoreInsetM = 14;
+                upperInsetM = 22;
+            } else {
+                // US Coast / Canadá: tons terrosos/arenosos/verdes suaves (sem muralha cinza)
+                shoreColor = 0x8d8166;
+                topColor = 0x5a6b44;
+                baseTopY = 8.0;
+                reliefAmp = 3.5;
+                shoreTopY = 1.6;
+                shoreInsetM = 14;
+                upperInsetM = 24;
+            }
+
+            // Variação sutil determinística (±4%) por polígono para diferenciar ilhas/segmentos vizinhos
+            const hash = Math.sin(i * 12.9898 + cx * 0.017 + cz * 0.023);
+            const jitter = 1.0 + hash * 0.04;
+            shoreColor = jitterColor(shoreColor, jitter);
+            topColor = jitterColor(topColor, jitter);
+
+            const shoreKey = `map-coast-${poly.id}-shore`;
+            const topKey = `map-coast-${poly.id}-top`;
+            if (!this.world.hasGeometry(shoreKey) || !this.world.hasGeometry(topKey)) {
+                const relXZ = new Float32Array(poly.xz.length);
+                for (let j = 0; j < poly.xz.length; j += 2) {
+                    relXZ[j] = poly.xz[j] - cx;
+                    relXZ[j + 1] = poly.xz[j + 1] - cz;
+                }
+                const meshes = buildCoastTerrainMeshes(relXZ, cx, cz, {
+                    yBottom: -8,
+                    shoreTopY,
+                    baseTopY,
+                    reliefAmp,
+                    shoreInsetM,
+                    upperInsetM
+                });
+                this.world.registerGeometry(shoreKey, meshes.shore);
+                this.world.registerGeometry(topKey, meshes.top);
+            }
+
+            const shoreNode = new Node3D(shoreKey, shoreColor).setPosition(cx, 0, cz);
+            shoreNode.cullRadius = cullRadius;
+            shoreNode.maxDrawDist = this.blockMaxDrawDist + cullRadius;
+            this.coastRoot.add(shoreNode);
+
+            const topNode = new Node3D(topKey, topColor).setPosition(cx, 0, cz);
+            topNode.cullRadius = cullRadius;
+            topNode.maxDrawDist = this.blockMaxDrawDist + cullRadius;
+            this.coastRoot.add(topNode);
+        }
+    }
+
+    private buildLandmarks3D(): void {
+        const landmarks = this.theater.landmarks;
+        if (!landmarks) return;
+        for (let i = 0; i < landmarks.length; i++) {
+            const lm = landmarks[i];
+            if (lm.kind === 'lighthouse') {
+                this.addLighthouse(
+                    this.coastRoot,
+                    lm.x,
+                    lm.z,
+                    0xf0f4f7,
+                    i % 2 === 0 ? 0xc83e34 : 0x242c34,
+                    1.25
+                );
+            }
         }
     }
 
@@ -816,9 +729,6 @@ export class NorthAtlanticMap3D {
             z: worldZ,
             speedRad: beamSpeedRad
         });
-
-        this.landCircles.push({ x: worldX, z: worldZ, radius: 16 });
-        this.projectileObstacles.push({ x: worldX, z: worldZ, radius: 15 });
     }
 
     private createHarborBuoy(

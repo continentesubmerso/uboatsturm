@@ -8,8 +8,15 @@ import {
     buildCylinderY,
     buildEllipticalHullZ
 } from '../engine3d/Geometry3D';
+import { BALANCE_CONFIG } from '../config/balanceConfig';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
-import type { DepthState, ShipState } from '../GameTypes';
+import {
+    CORVETTE_MAX_HP,
+    CORVETTE_MAX_SPEED_MPS,
+    CORVETTE_SHELL_HORIZ_SPEED,
+    computeCorvetteHitChance
+} from '../net/sharedConstants';
+import { TargetVisibilityState, type DepthState, type ShipState } from '../GameTypes';
 import type { ShipHitResult } from './TargetShip3D';
 
 const rnd = Phaser.Math.FloatBetween;
@@ -52,7 +59,7 @@ export class Corvette3D {
     private static readonly SCALE_X = ENTITY_SCALE_CONFIG.corvette.x;
     private static readonly SCALE_Y = ENTITY_SCALE_CONFIG.corvette.y;
     private static readonly SCALE_Z = ENTITY_SCALE_CONFIG.corvette.z;
-    public static readonly MAX_HP = 6;
+    public static readonly MAX_HP = CORVETTE_MAX_HP;
     private static readonly RAW_HALF_LENGTH = 32.5;
     private static readonly RAW_HALF_BEAM = 5.4;
     public static readonly HALF_LENGTH = Corvette3D.RAW_HALF_LENGTH * Corvette3D.SCALE_Z;
@@ -60,10 +67,10 @@ export class Corvette3D {
     public static readonly COLLISION_RADIUS =
         29 * Math.max(Corvette3D.SCALE_X, Corvette3D.SCALE_Z);
 
-    private static readonly GUN_ENGAGE_RANGE_M = 450;
+    private static readonly GUN_ENGAGE_RANGE_M = BALANCE_CONFIG.encounters.corvette.gunEngageRangeM;
     private static readonly GUN_MAX_ARC_RAD = Phaser.Math.DegToRad(146);
     private static readonly GUN_SLEW_RATE_RAD = Phaser.Math.DegToRad(44);
-    private static readonly SHELL_HORIZ_SPEED = 106;
+    private static readonly SHELL_HORIZ_SPEED = CORVETTE_SHELL_HORIZ_SPEED;
     private static readonly SHELL_POOL_SIZE = 6;
 
     private static readonly BOW_GUN_LOCAL_Y = 6.08;
@@ -73,7 +80,7 @@ export class Corvette3D {
     public y = 0;
     public z = 0;
     public headingRad = 0;
-    public speed = 6.72 * 1.15;
+    public speed = CORVETTE_MAX_SPEED_MPS;
     public hp = Corvette3D.MAX_HP;
     private replicaHasTarget = false;
     private replicaTargetX = 0;
@@ -103,7 +110,9 @@ export class Corvette3D {
     private readonly shellPool: PooledCorvetteShell[] = [];
 
     private hiddenByDeepFog = false;
-    private navMode: 'orbit' | 'escort' = 'orbit';
+    private visibilityTier: TargetVisibilityState = TargetVisibilityState.IDENTIFIED;
+    private navMode: 'orbit' | 'escort' | 'pursue' | 'hunter' = 'orbit';
+    private hunterReturnMode: 'orbit' | 'hunter' = 'orbit';
     private escortHeadingRad = 0;
     private escortBaseSpeed = 5.2;
     private escortSweepPhase = 0;
@@ -201,6 +210,47 @@ export class Corvette3D {
         a0: 0.72,
         color: 0x1a1e22
     };
+    private readonly muzzleFireSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        drag: 5.0,
+        life: 0.18,
+        s0: 0.42,
+        s1: 1.15,
+        a0: 0.95,
+        color: 0xfff1ad,
+        colorEnd: 0xd95a1c
+    };
+    private readonly muzzleSmokeSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        drag: 4.8,
+        life: 0.7,
+        s0: 0.34,
+        s1: 1.95,
+        a0: 0.62,
+        fadeIn: 0.04,
+        color: 0xd8e2ea,
+        colorEnd: 0x717d87
+    };
+    private readonly shellTrailSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        life: 0.44,
+        s0: 0.36,
+        s1: 0.88,
+        a0: 0.52,
+        color: 0xffdf99
+    };
 
     constructor(world: ArcadeWorld3D, fx: Effects3D) {
         this.world = world;
@@ -210,7 +260,7 @@ export class Corvette3D {
 
         this.rootNode = world.addContainer(0, 0, -420);
         this.rootNode.setScale(Corvette3D.SCALE_X, Corvette3D.SCALE_Y, Corvette3D.SCALE_Z);
-        this.rootNode.maxDrawDist = 1400;
+        this.rootNode.maxDrawDist = 1250;
         this.rootNode.cullRadius = Math.ceil(
             24 *
                 (Math.max(Corvette3D.SCALE_X, Corvette3D.SCALE_Y, Corvette3D.SCALE_Z) /
@@ -221,11 +271,11 @@ export class Corvette3D {
         this.assembleFlowerCorvette();
 
         for (let i = 0; i < Corvette3D.SHELL_POOL_SIZE; i++) {
-            const node = world.addMesh('corvette-shell', 0xffe284);
+            const node = world.addMesh('corvette-shell', 0xffd25a);
             node.unlit = true;
             node.visible = false;
-            node.cullRadius = 2;
-            node.maxDrawDist = 900;
+            node.cullRadius = 4;
+            node.maxDrawDist = 1100;
             this.shellPool.push({
                 node,
                 active: false,
@@ -263,6 +313,7 @@ export class Corvette3D {
         this.hp = Corvette3D.MAX_HP;
         this.state = 'sailing';
         this.navMode = 'orbit';
+        this.hunterReturnMode = 'orbit';
         this.speed = 6.72 * 1.15;
         this.sinkDepth = 0;
         this.fireSalvoCooldown = 3.5;
@@ -296,6 +347,7 @@ export class Corvette3D {
         this.hp = Corvette3D.MAX_HP;
         this.state = 'sailing';
         this.navMode = 'escort';
+        this.hunterReturnMode = 'orbit';
         this.escortHeadingRad = Phaser.Math.Angle.Wrap(courseHeadingRad);
         this.escortBaseSpeed = Math.max(4.8, convoySpeed * 1.06);
         this.speed = this.escortBaseSpeed;
@@ -304,6 +356,33 @@ export class Corvette3D {
         this.z = z;
         this.y = 0;
         this.headingRad = this.escortHeadingRad;
+        this.sinkDepth = 0;
+        this.fireSalvoCooldown = 3.2;
+        this.gunRelYawRad = 0;
+        this.bowGunRecoil = 0;
+        this.suppressFire = false;
+        this.damageSpeedMult = 1.0;
+        this.damageListRad = 0;
+        this.damageListSign = Math.random() < 0.5 ? -1 : 1;
+        this.damageSmokeTimer = 0;
+        this.damageFireTimer = 0;
+        this.tiltNode.rotationX = 0;
+        this.tiltNode.rotationZ = 0;
+        this.syncTransform();
+        this.rootNode.visible = !this.hiddenByDeepFog;
+    }
+
+    /** Posiciona a corveta em trajetória de rastreio ativo em direção ao jogador alvo. */
+    public activateHunter(x: number, z: number, targetX: number, targetZ: number): void {
+        this.hp = Corvette3D.MAX_HP;
+        this.state = 'sailing';
+        this.navMode = 'hunter';
+        this.hunterReturnMode = 'hunter';
+        this.speed = CORVETTE_MAX_SPEED_MPS;
+        this.x = x;
+        this.z = z;
+        this.y = 0;
+        this.headingRad = Math.atan2(targetX - x, -(targetZ - z));
         this.sinkDepth = 0;
         this.fireSalvoCooldown = 3.2;
         this.gunRelYawRad = 0;
@@ -332,6 +411,8 @@ export class Corvette3D {
         const awayHeading = Math.atan2(normalX, -normalZ);
         if (this.navMode === 'escort') {
             this.escortHeadingRad = awayHeading;
+            this.headingRad = awayHeading;
+        } else if (this.navMode === 'pursue') {
             this.headingRad = awayHeading;
         } else {
             this.orbitCenterX += normalX * 85;
@@ -414,12 +495,25 @@ export class Corvette3D {
         this.replicaTargetHeadingRad = headingRad;
         this.replicaSinceSnapSec = 0;
         this.replicaHasTarget = true;
-        this.rootNode.visible = !this.hiddenByDeepFog && state !== 'sunk';
+        this.rootNode.visible = this.shouldRenderMesh();
+    }
+
+    private shouldRenderMesh(): boolean {
+        return (
+            !this.hiddenByDeepFog &&
+            this.state !== 'sunk' &&
+            this.visibilityTier !== TargetVisibilityState.HIDDEN
+        );
+    }
+
+    public setVisibilityTier(tier: TargetVisibilityState): void {
+        this.visibilityTier = tier;
+        this.rootNode.visible = this.shouldRenderMesh();
     }
 
     public setHiddenInDeep(hidden: boolean): void {
         this.hiddenByDeepFog = hidden;
-        this.rootNode.visible = this.state !== 'sunk' && !hidden;
+        this.rootNode.visible = this.shouldRenderMesh();
         for (let i = 0; i < this.shellPool.length; i++) {
             if (this.shellPool[i].active) {
                 this.shellPool[i].node.visible = !hidden;
@@ -468,7 +562,7 @@ export class Corvette3D {
             return;
         }
 
-        this.advanceMovement(dt, sub);
+        this.advanceMovement(dt, sub, aiDetectionMult);
 
         const distCam = Math.hypot(
             this.x - this.world.cameraEye.x,
@@ -486,7 +580,7 @@ export class Corvette3D {
         }
         this.syncTransform();
 
-        if (!this.hiddenByDeepFog && distCam <= 3400) {
+        if (this.shouldRenderMesh() && distCam <= 3400) {
             this.emitWakeAndFunnelSmoke(dt, distCam);
             this.emitDamageEffects(dt, distCam);
         }
@@ -507,7 +601,7 @@ export class Corvette3D {
         this.fireSalvoCooldown = Math.max(0, this.fireSalvoCooldown - dt);
 
         const dist = Math.hypot(sub.x - this.x, sub.z - this.z);
-        // Engaja o submarino detectado na superfície (0m) dentro de até 450m
+        // Engaja o submarino detectado na superfície (0m) dentro de até 500m
         const effectiveDetectRange = Math.min(
             Corvette3D.GUN_ENGAGE_RANGE_M,
             Corvette3D.GUN_ENGAGE_RANGE_M * Math.max(0.82, aiDetectionMult)
@@ -560,8 +654,47 @@ export class Corvette3D {
             Math.abs(yawDiff) <= Phaser.Math.DegToRad(9.5) &&
             this.fireSalvoCooldown <= 0
         ) {
-            this.fireSalvoCooldown = Math.max(1.8, rnd(4.0, 5.0) * this.gunReloadMult);
+            const cvCfg = BALANCE_CONFIG.encounters.corvette;
+            this.fireSalvoCooldown = Math.max(
+                1.8,
+                rnd(cvCfg.salvoCooldownMinSec, cvCfg.salvoCooldownMaxSec) * this.gunReloadMult
+            );
             this.fireBowGunSalvo(leadTargetX, leadTargetZ, dist);
+        }
+    }
+
+    private emitMuzzleEffects(
+        muzzleX: number,
+        muzzleY: number,
+        muzzleZ: number,
+        dirX: number,
+        dirZ: number
+    ): void {
+        if (this.hiddenByDeepFog) return;
+        for (let i = 0; i < 4; i++) {
+            this.muzzleFireSpawn.x = muzzleX + dirX * rnd(0, 0.55);
+            this.muzzleFireSpawn.y = muzzleY + rnd(-0.08, 0.16);
+            this.muzzleFireSpawn.z = muzzleZ + dirZ * rnd(0, 0.55);
+            this.muzzleFireSpawn.vx = dirX * rnd(4.5, 9.0);
+            this.muzzleFireSpawn.vy = rnd(0.5, 1.9);
+            this.muzzleFireSpawn.vz = dirZ * rnd(4.5, 9.0);
+            this.muzzleFireSpawn.s0 = 0.85;
+            this.muzzleFireSpawn.s1 = 2.3;
+            this.muzzleFireSpawn.life = rnd(0.20, 0.32);
+            this.fx.spawn('fire', this.muzzleFireSpawn);
+        }
+        for (let i = 0; i < 6; i++) {
+            this.muzzleSmokeSpawn.x = muzzleX + dirX * 0.3;
+            this.muzzleSmokeSpawn.y = muzzleY + 0.1;
+            this.muzzleSmokeSpawn.z = muzzleZ + dirZ * 0.3;
+            this.muzzleSmokeSpawn.vx = dirX * rnd(3.5, 7.5) + rnd(-1.4, 1.4);
+            this.muzzleSmokeSpawn.vy = rnd(0.6, 2.0);
+            this.muzzleSmokeSpawn.vz = dirZ * rnd(3.5, 7.5) + rnd(-1.4, 1.4);
+            this.muzzleSmokeSpawn.s0 = 0.65;
+            this.muzzleSmokeSpawn.s1 = 3.0;
+            this.muzzleSmokeSpawn.a0 = 0.72;
+            this.muzzleSmokeSpawn.life = rnd(0.7, 1.1);
+            this.fx.spawn('smoke', this.muzzleSmokeSpawn);
         }
     }
 
@@ -581,56 +714,35 @@ export class Corvette3D {
         const muzzleY = mount.y + 0.15 * Corvette3D.SCALE_Y;
         const muzzleZ = mount.z + dirZ * barrelLenWorld;
 
-        if (!this.hiddenByDeepFog) {
-            // Clarão curto na boca do canhão de 4 polegadas da corveta
-            for (let i = 0; i < 4; i++) {
-                this.fx.spawn('fire', {
-                    x: muzzleX + dirX * rnd(0, 0.45),
-                    y: muzzleY + rnd(-0.08, 0.14),
-                    z: muzzleZ + dirZ * rnd(0, 0.45),
-                    vx: dirX * rnd(4, 8),
-                    vy: rnd(0.5, 1.8),
-                    vz: dirZ * rnd(4, 8),
-                    drag: 5.0,
-                    life: rnd(0.12, 0.22),
-                    s0: 0.42,
-                    s1: 1.15,
-                    a0: 0.95,
-                    color: 0xfff1ad,
-                    colorEnd: 0xd95a1c
-                });
-            }
-            // Pequena nuvem de fumaça expandindo e dissipando na boca do canhão
-            for (let i = 0; i < 6; i++) {
-                this.fx.spawn('smoke', {
-                    x: muzzleX + dirX * 0.25,
-                    y: muzzleY + 0.08,
-                    z: muzzleZ + dirZ * 0.25,
-                    vx: dirX * rnd(3.5, 7.5) + rnd(-1.4, 1.4),
-                    vy: rnd(0.6, 2.0),
-                    vz: dirZ * rnd(3.5, 7.5) + rnd(-1.4, 1.4),
-                    drag: 4.8,
-                    life: rnd(0.5, 0.88),
-                    s0: 0.34,
-                    s1: 1.95,
-                    a0: 0.62,
-                    fadeIn: 0.04,
-                    color: 0xd8e2ea,
-                    colorEnd: 0x717d87
-                });
-            }
+        this.emitMuzzleEffects(muzzleX, muzzleY, muzzleZ, dirX, dirZ);
+
+        // Curva de precisão: 60% a <=300m, escalonada entre 300m e 500m
+        const cvCfg = BALANCE_CONFIG.encounters.corvette;
+        const hitChance = computeCorvetteHitChance(distToTarget);
+        let targetX: number;
+        let targetZ: number;
+        if (Math.random() < hitChance) {
+            targetX = aimX + rnd(-cvCfg.hitScatterM, cvCfg.hitScatterM);
+            targetZ = aimZ + rnd(-cvCfg.hitScatterM, cvCfg.hitScatterM);
+        } else {
+            const ang = Math.random() * Math.PI * 2;
+            const farT = clamp(
+                (distToTarget - cvCfg.accuracyCloseRangeM) /
+                    Math.max(1, cvCfg.gunEngageRangeM - cvCfg.accuracyCloseRangeM),
+                0,
+                1
+            );
+            const r = rnd(cvCfg.missMinOffsetM, cvCfg.missMaxOffsetM) * (1 + 0.35 * farT);
+            targetX = aimX + Math.cos(ang) * r;
+            targetZ = aimZ + Math.sin(ang) * r;
         }
 
-        // Dispersão arcade proporcional à distância (permite manobras evasivas do U-Boot)
-        const spreadScale = 0.6 + 0.55 * Phaser.Math.Clamp(distToTarget / 450, 0, 1);
-        const scatterX = rnd(-9.5, 9.5) * spreadScale;
-        const scatterZ = rnd(-9.5, 9.5) * spreadScale;
-        const targetX = aimX + scatterX;
-        const targetZ = aimZ + scatterZ;
-
-        let slot = this.shellPool.find((s) => !s.active);
-        if (!slot) {
-            slot = this.shellPool[0];
+        let slot = this.shellPool[0];
+        for (let i = 0; i < this.shellPool.length; i++) {
+            if (!this.shellPool[i].active) {
+                slot = this.shellPool[i];
+                break;
+            }
         }
 
         const flightDist = Math.hypot(targetX - muzzleX, targetZ - muzzleZ);
@@ -666,8 +778,13 @@ export class Corvette3D {
         bearingRad: number,
         flightDist: number
     ): void {
-        let slot = this.shellPool.find((s) => !s.active);
-        if (!slot) slot = this.shellPool[0];
+        let slot = this.shellPool[0];
+        for (let i = 0; i < this.shellPool.length; i++) {
+            if (!this.shellPool[i].active) {
+                slot = this.shellPool[i];
+                break;
+            }
+        }
         const safeDist = Math.max(10, flightDist);
         const targetX = muzzleX + Math.sin(bearingRad) * safeDist;
         const targetZ = muzzleZ - Math.cos(bearingRad) * safeDist;
@@ -684,6 +801,7 @@ export class Corvette3D {
         slot.trailTimer = 0;
         slot.node.setPosition(muzzleX, muzzleY, muzzleZ);
         slot.node.visible = !this.hiddenByDeepFog;
+        this.emitMuzzleEffects(muzzleX, muzzleY, muzzleZ, Math.sin(bearingRad), -Math.cos(bearingRad));
     }
 
     public updateVisualShells(dt: number): void {
@@ -717,8 +835,8 @@ export class Corvette3D {
         );
         this.rootNode.setPosition(this.x, 0, this.z);
         this.rootNode.rotationY = -this.headingRad;
-        this.rootNode.visible = !this.hiddenByDeepFog;
-        if (!this.hiddenByDeepFog) {
+        this.rootNode.visible = this.shouldRenderMesh();
+        if (this.shouldRenderMesh()) {
             const distCam = Math.hypot(
                 this.x - this.world.cameraEye.x,
                 this.z - this.world.cameraEye.z
@@ -763,18 +881,12 @@ export class Corvette3D {
 
             s.trailTimer += dt;
             const distCamSq = (x - camX) * (x - camX) + (z - camZ) * (z - camZ);
-            if (!this.hiddenByDeepFog && s.trailTimer >= 0.032 && distCamSq <= 580 * 580) {
+            if (!this.hiddenByDeepFog && s.trailTimer >= 0.032 && distCamSq <= 750 * 750) {
                 s.trailTimer = 0;
-                this.fx.spawn('smoke', {
-                    x,
-                    y,
-                    z,
-                    life: 0.38,
-                    s0: 0.2,
-                    s1: 0.52,
-                    a0: 0.32,
-                    color: 0xe6d4a8
-                });
+                this.shellTrailSpawn.x = x;
+                this.shellTrailSpawn.y = y;
+                this.shellTrailSpawn.z = z;
+                this.fx.spawn('smoke', this.shellTrailSpawn);
             }
 
             if (u >= 1) {
@@ -782,7 +894,7 @@ export class Corvette3D {
                 s.node.visible = false;
                 if (s.visualOnly) {
                     if (!this.hiddenByDeepFog) {
-                        this.fx.splash(s.x1, s.z1, 0.78);
+                        this.fx.tallWaterSplash(s.x1, s.z1, 0.9);
                     }
                 } else {
                     onShellImpact?.(s.x1, s.z1);
@@ -929,25 +1041,56 @@ export class Corvette3D {
         this.escortChaseRangeM = Math.max(400, chaseRangeM);
     }
 
-    private advanceMovement(dt: number, sub: CorvetteTargetContext): void {
-        if (this.navMode === 'escort') {
-            // Se detectar o U-Boot na superfície próximo, destaca da escolta para caça orbital ativa
-            const distToSub = Math.hypot(sub.x - this.x, sub.z - this.z);
-            if (
-                !this.suppressFire &&
-                sub.depthState === 'SURFACE' &&
-                distToSub <= this.escortChaseRangeM
-            ) {
-                this.navMode = 'orbit';
-                this.speed = 6.72 * 1.15;
-                this.orbitRadius = Math.max(210, Math.min(340, distToSub));
-                this.orbitCenterX = sub.x;
-                this.orbitCenterZ = sub.z;
-                this.orbitAngle = Math.atan2(this.z - this.orbitCenterZ, this.x - this.orbitCenterX);
-                this.updateOrbit(dt);
-                return;
-            }
+    private advanceMovement(dt: number, sub: CorvetteTargetContext, aiDetectionMult: number): void {
+        const cvCfg = BALANCE_CONFIG.encounters.corvette;
+        const distToSub = Math.hypot(sub.x - this.x, sub.z - this.z);
+        const effectiveChaseRange =
+            Math.max(this.escortChaseRangeM, cvCfg.gunEngageRangeM) *
+            Math.max(0.82, aiDetectionMult);
 
+        if (
+            !this.suppressFire &&
+            sub.depthState === 'SURFACE' &&
+            distToSub <= effectiveChaseRange
+        ) {
+            this.navMode = 'pursue';
+            this.speed = 6.72 * 1.15;
+            const bearingToSub = Math.atan2(sub.x - this.x, -(sub.z - this.z));
+            const desiredHeading =
+                distToSub > cvCfg.pursuitStandoffM
+                    ? bearingToSub
+                    : angleWrap(bearingToSub + this.orbitDir * 0.95);
+            const diff = shortestAngleBetween(this.headingRad, desiredHeading);
+            const maxTurn = cvCfg.pursuitTurnRateRad * dt;
+            this.headingRad = angleWrap(this.headingRad + clamp(diff, -maxTurn, maxTurn));
+            this.x += Math.sin(this.headingRad) * this.speed * this.damageSpeedMult * dt;
+            this.z += -Math.cos(this.headingRad) * this.speed * this.damageSpeedMult * dt;
+            return;
+        }
+
+        if (this.navMode === 'pursue') {
+            if (this.hunterReturnMode === 'hunter') {
+                this.navMode = 'hunter';
+            } else {
+                this.navMode = 'orbit';
+                this.orbitCenterX = this.x;
+                this.orbitCenterZ = this.z;
+                this.orbitAngle = Math.atan2(this.z - this.orbitCenterZ, this.x - this.orbitCenterX);
+            }
+        }
+
+        if (this.navMode === 'hunter') {
+            this.speed = CORVETTE_MAX_SPEED_MPS;
+            const bearingToSub = Math.atan2(sub.x - this.x, -(sub.z - this.z));
+            const diff = shortestAngleBetween(this.headingRad, bearingToSub);
+            const maxTurn = cvCfg.pursuitTurnRateRad * 0.65 * dt;
+            this.headingRad = angleWrap(this.headingRad + clamp(diff, -maxTurn, maxTurn));
+            this.x += Math.sin(this.headingRad) * this.speed * this.damageSpeedMult * dt;
+            this.z += -Math.cos(this.headingRad) * this.speed * this.damageSpeedMult * dt;
+            return;
+        }
+
+        if (this.navMode === 'escort') {
             this.escortSweepPhase += dt * 0.42;
             const desiredHeading = Phaser.Math.Angle.Wrap(
                 this.escortHeadingRad + Math.sin(this.escortSweepPhase) * 0.28
@@ -1136,9 +1279,9 @@ export class Corvette3D {
             'corvette-shell',
             buildEllipticalHullZ(
                 [
-                    [-1.15, 0.05, 0.05],
-                    [-0.4, 0.28, 0.28],
-                    [0.95, 0.25, 0.25]
+                    [-2.2, 0.08, 0.08],
+                    [-0.6, 0.52, 0.52],
+                    [2.4, 0.44, 0.44]
                 ],
                 8
             )

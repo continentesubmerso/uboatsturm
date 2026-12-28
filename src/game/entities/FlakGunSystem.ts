@@ -3,6 +3,7 @@ import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
 import { Effects3D } from '../engine3d/Effects3D';
 import { buildBox } from '../engine3d/Geometry3D';
 import type { FlakFireRequest, FlakHitResult } from '../GameTypes';
+import { testSubHullCircleHit } from '../net/MultiplayerRules';
 import { Catalina3D } from './Catalina3D';
 import type { RemoteSubmarine3D } from './RemoteSubmarine3D';
 
@@ -135,7 +136,8 @@ export class FlakGunSystem {
         subZ: number,
         onHit: (result: FlakHitResult, x: number, y: number, z: number) => void,
         remoteSubs?: readonly RemoteSubmarine3D[],
-        onRemoteSubHit?: (remote: RemoteSubmarine3D, x: number, z: number) => void
+        onRemoteSubHit?: (remote: RemoteSubmarine3D, x: number, z: number) => void,
+        localSub?: { x: number; y: number; z: number; headingRad: number; depthM: number }
     ): void {
         if (dt <= 0) return;
         const steps = Math.max(1, Math.ceil(dt / FlakGunSystem.SUBSTEP_SEC));
@@ -194,7 +196,26 @@ export class FlakGunSystem {
                     break;
                 }
 
-                if (!round.visualOnly && remoteSubs && onRemoteSubHit) {
+                if (round.visualOnly) {
+                    if (
+                        localSub &&
+                        localSub.depthM < 2.0 &&
+                        round.y >= localSub.y - 0.5 &&
+                        round.y <= localSub.y + 4.5 &&
+                        testSubHullCircleHit(
+                            round.x,
+                            round.z,
+                            localSub.x,
+                            localSub.z,
+                            localSub.headingRad,
+                            0.6
+                        )
+                    ) {
+                        round.active = false;
+                        round.node.visible = false;
+                        break;
+                    }
+                } else if (remoteSubs && onRemoteSubHit) {
                     let hitRemote = false;
                     for (let r = 0; r < remoteSubs.length; r++) {
                         const sub = remoteSubs[r];

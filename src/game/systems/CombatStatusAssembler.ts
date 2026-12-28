@@ -87,11 +87,13 @@ export class CombatStatusAssembler {
             combatBridge.handleSubmarineLoss();
         }
 
-        const primary = fireControl.selectPrimaryTarget(
-            submarine,
-            director.freighters,
-            director.corvettes
-        );
+        const primary =
+            fireControl.getTrackedVessel() ??
+            fireControl.selectPrimaryTarget(
+                submarine,
+                director.freighters,
+                director.corvettes
+            );
 
         const hydro = sensors.buildHydrophoneData(
             width,
@@ -114,6 +116,7 @@ export class CombatStatusAssembler {
             depthState,
             submarine,
             director.freighters,
+            director.corvettes,
             hydro.contacts,
             director.catalinas,
             lorientStatus
@@ -152,7 +155,7 @@ export class CombatStatusAssembler {
             } else {
                 for (let i = 0; i < lookout.sightings.length; i++) {
                     const sighting = lookout.sightings[i];
-                    if (sighting.kind !== 'corvette') continue;
+                    if (sighting.kind !== 'corvette' || sighting.identified === false) continue;
                     threatKind = 'CORVETTE';
                     threatId = sighting.id;
                     threatBearingDeg = sighting.bearingDeg;
@@ -168,6 +171,7 @@ export class CombatStatusAssembler {
                 const sighting = lookout.sightings[i];
                 if (
                     sighting.kind !== 'corvette' ||
+                    sighting.identified === false ||
                     corvetteMarkerIndex >= this.corvetteCompassMarkers.length
                 ) {
                     continue;

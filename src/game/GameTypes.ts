@@ -9,6 +9,12 @@ export type { StageDepthConfig, ThrottleStage };
 
 export type ShipState = 'sailing' | 'damaged' | 'sinking' | 'sunk';
 
+export const enum TargetVisibilityState {
+    HIDDEN = 0,
+    SILHOUETTE_SMOKE = 1,
+    IDENTIFIED = 2
+}
+
 export type DepthState = 'SURFACE' | 'PERISCOPE' | 'DEEP';
 
 export type GunnerCameraMode = 'ORBIT_3P' | 'GUNNER_88' | 'GUNNER_20';
@@ -228,6 +234,7 @@ export interface CompassMarker {
     kind:
         | 'freighter'
         | 'corvette'
+        | 'unidentified'
         | 'hydro-merchant'
         | 'hydro-corvette'
         | 'catalina'
@@ -300,6 +307,7 @@ export interface LookoutSighting {
     dirX: number;
     dirY: number;
     sinceSpottedSec: number;
+    identified?: boolean;
 }
 
 export interface ReticleTarget {
