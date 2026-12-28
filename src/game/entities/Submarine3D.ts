@@ -791,7 +791,8 @@ export class Submarine3D implements SubmarineControllable {
         const operable =
             this.getDepthState() === 'SURFACE' &&
             this.crewSystem.state === 'MANNED' &&
-            activeFlak > 0;
+            activeFlak > 0 &&
+            this.damage.flak20Mech < SubsystemState.CRITICAL;
 
         if (allowAutomaticSweep && operable && !hasAutomaticTarget) {
             this.flakScanTimer -= dt;
@@ -881,7 +882,7 @@ export class Submarine3D implements SubmarineControllable {
             this.getDepthState() === 'SURFACE' &&
             this.crewSystem.state === 'MANNED' &&
             activeGunners > 0 &&
-            this.damage.deckGun88Mech < SubsystemState.CRITICAL;
+            this.damage.flak20Mech < SubsystemState.CRITICAL;
         const reloadDuration =
             activeGunners === 1
                 ? BALANCE_CONFIG.submarine.flak20.reloadSecOneCrew
@@ -957,7 +958,7 @@ export class Submarine3D implements SubmarineControllable {
         const cosElevation = Math.cos(elevation);
         const localX = Math.sin(azimuth) * reach * cosElevation;
         const localY = 3.58 + 0.91 + Math.sin(elevation) * reach;
-        const localZ = 6.05 - this.flakRecoilOffset - Math.cos(azimuth) * reach * cosElevation;
+        const localZ = 6.05 - Math.cos(azimuth) * reach * cosElevation;
         const sinHeading = Math.sin(this.headingRad);
         const cosHeading = Math.cos(this.headingRad);
         const scaledX = localX * Submarine3D.SCALE_X;
@@ -1080,6 +1081,7 @@ export class Submarine3D implements SubmarineControllable {
             this.getDepthState() !== 'SURFACE' ||
             this.crewSystem.state !== 'MANNED' ||
             !this.hasActiveGunCrew() ||
+            this.damage.deckGun88Mech >= SubsystemState.CRITICAL ||
             this.deckGunAmmo <= 0 ||
             this.deckGunReloading ||
             this.deckGunCooldown > 0
@@ -1258,11 +1260,24 @@ export class Submarine3D implements SubmarineControllable {
 
     public resetAfterCriticalDamage(): void {
         this.batteryPct = 100;
+        this.batteryWarningArmed = true;
+        this.batteryCriticalArmed = true;
         this.emergencySurfacing = false;
         this.crashDiving = false;
         this.depthM = 0;
         this.depthCommandM = 0;
+        this.y = 0;
         this.verticalSpeed = 0;
+        this.forwardSpeed = 0;
+        this.lateralSpeed = 0;
+        this.angularVelocityRad = 0;
+        this.rudderAngleDeg = 0;
+        this.currentRollRad = 0;
+        this.currentPitchRad = 0;
+        this.hullTiltNode.rotationX = 0;
+        this.hullTiltNode.rotationZ = 0;
+        this.deckGunRecoilActive = false;
+        this.flakRecoilOffset = 0;
         this.sinkingResetTimer = 0;
         this.completeLorientResupply();
         this.onDepthCommandForced?.(0);
@@ -1455,7 +1470,7 @@ export class Submarine3D implements SubmarineControllable {
             this.getDepthState() === 'SURFACE' &&
             this.crewSystem.state === 'MANNED' &&
             activeGunners > 0 &&
-            this.damage.deckGun88Mech < SubsystemState.CRITICAL;
+            this.damage.flak20Mech < SubsystemState.CRITICAL;
         const reloadRate = activeGunners >= 2 ? 1.0 : activeGunners === 1 ? 0.5 : 0;
         const reloadDuration =
             activeGunners === 1
@@ -1566,6 +1581,23 @@ export class Submarine3D implements SubmarineControllable {
             ) {
                 this.emergencySurfacing = false;
             }
+        }
+
+        if (this.batteryPct > 55) this.batteryWarningArmed = true;
+        else if (this.batteryPct < 50 && this.batteryWarningArmed) {
+            this.batteryWarningArmed = false;
+            this.onCombatMessage?.({
+                title: getCrewDialogue('batteryWarning'),
+                color: CREW_DIALOGUE_COLORS.warning
+            });
+        }
+        if (this.batteryPct > 15) this.batteryCriticalArmed = true;
+        else if (this.batteryPct < 10 && this.batteryCriticalArmed) {
+            this.batteryCriticalArmed = false;
+            this.onCombatMessage?.({
+                title: getCrewDialogue('batteryCritical'),
+                color: CREW_DIALOGUE_COLORS.critical
+            });
         }
 
         // Se bateria esgotada debaixo d'água, perde propulsão elétrica

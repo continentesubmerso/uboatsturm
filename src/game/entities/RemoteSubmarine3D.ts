@@ -12,9 +12,7 @@ import { buildTypeVIICSubmarine, SubmarineMeshRefs } from './SubmarineMeshBuilde
 import type { ShipHitResult } from './TargetShip3D';
 import type { TorpedoTargetable } from './TorpedoSystem';
 
-/** 3 círculos longitudinais alinhados ao casco Tipo VIIC (popa, centro, proa) */
-export const SUB_HULL_CIRCLE_OFFSETS: readonly number[] = [-9.0, 0, 9.0];
-export const SUB_HULL_BEAM_RADIUS_M = 2.6;
+import { testSubHullCircleHit } from '../net/MultiplayerRules';
 
 /**
  * Representação visual leve (Zero-GC) de um U-Boot remoto no pool fixo de até 4 slots.
@@ -111,21 +109,12 @@ export class RemoteSubmarine3D implements TorpedoTargetable, ShellTargetable {
         const out = this.hitResultBuf;
         out.hit = false;
         if (!this.active || Math.abs(wy - this.y) > 4.5) return out;
-        const r = SUB_HULL_BEAM_RADIUS_M + torpedoRadius;
-        const rSq = r * r;
-        const sinH = Math.sin(this.headingRad);
-        const cosH = Math.cos(this.headingRad);
-        for (let i = 0; i < SUB_HULL_CIRCLE_OFFSETS.length; i++) {
-            const off = SUB_HULL_CIRCLE_OFFSETS[i];
-            const dx = wx - (this.x + sinH * off);
-            const dz = wz - (this.z - cosH * off);
-            if (dx * dx + dz * dz <= rSq) {
-                out.hit = true;
-                out.sunkNow = false;
-                out.shipName = this.callsign || `P${this.slotId + 1}`;
-                out.remainingHp = 55;
-                return out;
-            }
+        if (testSubHullCircleHit(wx, wz, this.x, this.z, this.headingRad, torpedoRadius)) {
+            out.hit = true;
+            out.sunkNow = false;
+            out.shipName = this.callsign || `P${this.slotId + 1}`;
+            out.remainingHp = 55;
+            return out;
         }
         return out;
     }
@@ -134,21 +123,12 @@ export class RemoteSubmarine3D implements TorpedoTargetable, ShellTargetable {
         const out = this.hitResultBuf;
         out.hit = false;
         if (!this.active || this.depthState !== 'SURFACE') return out;
-        const r = SUB_HULL_BEAM_RADIUS_M + blastRadius;
-        const rSq = r * r;
-        const sinH = Math.sin(this.headingRad);
-        const cosH = Math.cos(this.headingRad);
-        for (let i = 0; i < SUB_HULL_CIRCLE_OFFSETS.length; i++) {
-            const off = SUB_HULL_CIRCLE_OFFSETS[i];
-            const dx = wx - (this.x + sinH * off);
-            const dz = wz - (this.z - cosH * off);
-            if (dx * dx + dz * dz <= rSq) {
-                out.hit = true;
-                out.sunkNow = false;
-                out.shipName = this.callsign || `P${this.slotId + 1}`;
-                out.remainingHp = 78;
-                return out;
-            }
+        if (testSubHullCircleHit(wx, wz, this.x, this.z, this.headingRad, blastRadius)) {
+            out.hit = true;
+            out.sunkNow = false;
+            out.shipName = this.callsign || `P${this.slotId + 1}`;
+            out.remainingHp = 78;
+            return out;
         }
         return out;
     }
@@ -156,17 +136,7 @@ export class RemoteSubmarine3D implements TorpedoTargetable, ShellTargetable {
     public testFlakPointHit(wx: number, wy: number, wz: number, radius = 0.6): boolean {
         if (!this.active || this.depthState !== 'SURFACE') return false;
         if (wy < this.y - 0.5 || wy > this.y + 4.5) return false;
-        const r = SUB_HULL_BEAM_RADIUS_M + radius;
-        const rSq = r * r;
-        const sinH = Math.sin(this.headingRad);
-        const cosH = Math.cos(this.headingRad);
-        for (let i = 0; i < SUB_HULL_CIRCLE_OFFSETS.length; i++) {
-            const off = SUB_HULL_CIRCLE_OFFSETS[i];
-            const dx = wx - (this.x + sinH * off);
-            const dz = wz - (this.z - cosH * off);
-            if (dx * dx + dz * dz <= rSq) return true;
-        }
-        return false;
+        return testSubHullCircleHit(wx, wz, this.x, this.z, this.headingRad, radius);
     }
 
     public setActive(active: boolean): void {
@@ -223,7 +193,8 @@ export class RemoteSubmarine3D implements TorpedoTargetable, ShellTargetable {
 
         this.rootNode.setPosition(x, y, z);
         this.rootNode.rotationY = -headingRad;
-        this.mesh.periscopeMastNode.y = 2.32 + periscopeExt * 4.5;
+        this.mesh.periscopeMastNode.y = 2.32 + periscopeExt * (5.65 - 2.32);
+        this.mesh.obsPeriscopeNode.y = 2.25 + periscopeExt * (4.15 - 2.25);
 
         this.propSpinRad += dt * 8.0;
         this.mesh.portProp.rotationZ = this.propSpinRad;

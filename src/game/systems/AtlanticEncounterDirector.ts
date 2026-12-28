@@ -4,10 +4,33 @@ import { Effects3D } from '../engine3d/Effects3D';
 import { Catalina3D, CatalinaSubmarineContext } from '../entities/Catalina3D';
 import { Corvette3D, CorvetteTargetContext } from '../entities/Corvette3D';
 import { NorthAtlanticMap3D } from '../entities/NorthAtlanticMap3D';
+import { ATLANTIC_GEO } from '../entities/AtlanticGeography';
 import { Submarine3D } from '../entities/Submarine3D';
 import { TargetShip3D } from '../entities/TargetShip3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
+import {
+    CATALINA_LOOKOUT_ALERT_M,
+    CATALINA_UNLOCK_CORVETTES_SPAWNED,
+    FIRST_CORVETTE_DELAY_SEC,
+    INITIAL_ENCOUNTER_DIST_M,
+    INITIAL_ENCOUNTER_SHIP_COUNT,
+    INITIAL_ENCOUNTER_SPEED_MAX_MPS,
+    INITIAL_ENCOUNTER_SPEED_MIN_MPS,
+    MIN_ENCOUNTER_SPAWN_DIST_M,
+    computeEscalationTier
+} from '../net/sharedConstants';
 import { getCatalinaSlotForZone } from '../net/MultiplayerRules';
+import { NORTH_ATLANTIC_THEATER } from '../world/NorthAtlanticTheater';
+import {
+    computeProgressionMetrics,
+    sampleHunterThreatSpawn,
+    sampleWestboundConvoySpawn,
+    shouldRecycleEastboundShip,
+    type AnchorLike,
+    type ProgressionMetricsOut,
+    type ProgressionPhase,
+    type ThreatSpawnOut
+} from './EncounterProgressionRules';
 import {
     CREW_DIALOGUE_COLORS,
     getCrewDialogue
@@ -18,11 +41,15 @@ import {
     CombatMessage,
     DepthState,
     LorientBaseStatus,
+    SUB_FLAG_RENEGADE,
+    SUB_FLAG_SPAWN_PROTECTED,
     SubmarineTelemetry3D
 } from '../GameTypes';
+import { session } from '../net/SessionContext';
 import type { IAudioSink } from '../core/IAudioSink';
 import { proceduralAudio } from '../ProceduralAudio';
 import { LorientServiceSystem } from './LorientServiceSystem';
+import { CatalinaZoneDirector } from './CatalinaZoneDirector';
 import { PlayerAnchorRegistry } from './PlayerAnchorRegistry';
 import { idxToShipState, WorldSnapshotBuf } from './EncounterNetCodec';
 
@@ -51,6 +78,14 @@ export interface EncounterDirectorCallbacks {
         z: number,
         headingRad: number,
         inheritSpeed: number
+    ) => void;
+    onCatalinaStrafeFired?: (
+        catalinaIdx: number,
+        x: number,
+        y: number,
+        z: number,
+        yawRad: number,
+        pitchRad: number
     ) => void;
     onLorientResupplyComplete?: () => void;
 }
@@ -87,7 +122,6 @@ export class AtlanticEncounterDirector {
     public readonly allShipTargets: TrackableSurfaceVessel[] = [];
     public readonly catalinas: Catalina3D[] = [];
 
-    private readonly world3d: ArcadeWorld3D;
     private readonly atlanticMap: NorthAtlanticMap3D;
     private readonly submarine: Submarine3D;
     private readonly callbacks: EncounterDirectorCallbacks;
@@ -110,43 +144,52 @@ export class AtlanticEncounterDirector {
     private currentZoneId: AtlanticZoneId = 'MID_ATLANTIC';
     private currentZoneLabel = 'MID-ATLANTIC GAP';
 
-    private freighterSpawnTimer = 4.2;
-    private corvetteSpawnTimer = 115;
-    private catalinaSpawnTimer = 190;
-    private readonly catalinaSlotCooldownSec = new Float64Array(
+    private freighterSpawnTimer = 3.5;
+    private corvetteSpawnTimer = 18;
+    private firstCorvetteTimer = FIRST_CORVETTE_DELAY_SEC;
+    private catalinaSpawnTimer: number = BALANCE_CONFIG.encounters.catalinaInitialSpawnDelaySec;
+    private readonly catalinaTargetSlot = new Int8Array(
+        AtlanticEncounterDirector.MAX_CATALINAS
+    ).fill(-1);
+    private readonly catalinaDirector = new CatalinaZoneDirector(
         AtlanticEncounterDirector.MAX_CATALINAS
     );
+    private get catalinaSlotCooldownSec(): Float64Array {
+        return this.catalinaDirector.slotCooldownSec;
+    }
+    private progressionPhase: ProgressionPhase = 'OPENING';
     private convoysSpawnedCount = 0;
     private convoysSunk = 0;
+    private corvettesSpawnedCount = 0;
+    private corvettesSunk = 0;
     private escalationTier = 0;
     private nextConvoyGroupId = 1;
+    private nextAnchorPickIdx = 0;
     private readonly freighterGroupId = new Int32Array(
         AtlanticEncounterDirector.MAX_FREIGHTERS
     );
     private readonly freighterSunkByPlayer = new Uint8Array(
         AtlanticEncounterDirector.MAX_FREIGHTERS
     );
-    private initialOpeningDone = false;
-
-    private readonly fixedRoutes: FixedRouteSlot[] = [
-        {
-            active: false,
-            cooldownSec: 4,
-            shipIndices: [-1, -1, -1, -1],
-            shipCount: 0,
-            baseStartX: -1080,
-            baseStartZ: -800,
-            baseEndX: 1080,
-            baseEndZ: -160,
-            lastStartX: -1080,
-            lastStartZ: -800,
-            lastEndX: 1080,
-            lastEndZ: -160,
-            endX: 1080,
-            endZ: -160,
-            headingRad: Math.PI
-        }
-    ];
+    private readonly corvetteCountedSunk = new Uint8Array(
+        AtlanticEncounterDirector.MAX_CORVETTES
+    );
+    private readonly anchorViews: AnchorLike[] = [];
+    private readonly threatSpawnScratch: ThreatSpawnOut = {
+        x: 0,
+        z: 0,
+        headingRad: 0,
+        bearingFromTargetRad: 0,
+        distM: 0
+    };
+    private readonly metricsScratch: ProgressionMetricsOut = {
+        convoyIntervalSec: 38,
+        corvetteIntervalSec: 65,
+        convoySize: 2,
+        escortCount: 1,
+        maxCorvettes: 1,
+        maxCatalinas: 1
+    };
 
     private readonly corvetteTargetCtx: CorvetteTargetContext = {
         x: 0,
@@ -177,7 +220,6 @@ export class AtlanticEncounterDirector {
         callbacks: EncounterDirectorCallbacks,
         audio: IAudioSink = proceduralAudio
     ) {
-        this.world3d = world3d;
         this.atlanticMap = atlanticMap;
         this.submarine = submarine;
         this.callbacks = callbacks;
@@ -190,7 +232,17 @@ export class AtlanticEncounterDirector {
         );
         this.boundCorvetteShellImpact = (x, z) => this.callbacks.onCorvetteShellImpact(x, z);
 
-        // Pool fixo de até 4 cargueiros simultâneos (suporta comboios 2..4 na Costa Americana)
+        for (let i = 0; i < PlayerAnchorRegistry.MAX_PLAYERS; i++) {
+            this.anchorViews.push({
+                alive: false,
+                x: 0,
+                z: 0,
+                depthState: 0,
+                flags: 0
+            });
+        }
+
+        // Pool fixo de cargueiros simultâneos (Zero-GC)
         for (let i = 0; i < AtlanticEncounterDirector.MAX_FREIGHTERS; i++) {
             const ship = new TargetShip3D(world3d, fx);
             ship.hide();
@@ -221,6 +273,8 @@ export class AtlanticEncounterDirector {
         for (let i = 0; i < AtlanticEncounterDirector.MAX_CATALINAS; i++) {
             const cat = new Catalina3D(world3d, fx);
             cat.onAlarmTriggered = (_distanceM, lookoutRangeMult) => {
+                const localDist = Math.hypot(cat.x - this.submarine.x, cat.z - this.submarine.z);
+                if (localDist > CATALINA_LOOKOUT_ALERT_M + 50) return;
                 this.callbacks.onCameraShake(0.45);
                 this.audio.playKlaxon();
                 this.callbacks.onCombatMessage({
@@ -233,6 +287,8 @@ export class AtlanticEncounterDirector {
                 });
             };
             cat.onAttackStarted = () => {
+                const localDist = Math.hypot(cat.x - this.submarine.x, cat.z - this.submarine.z);
+                if (localDist > CATALINA_LOOKOUT_ALERT_M + 50) return;
                 this.callbacks.onCombatMessage({
                     title: getCrewDialogue('airAttack'),
                     color: CREW_DIALOGUE_COLORS.critical
@@ -252,7 +308,12 @@ export class AtlanticEncounterDirector {
             cat.onBombReleased = (x, y, z, headingRad, inheritSpeed) => {
                 this.callbacks.onCatalinaBombReleased?.(i, x, y, z, headingRad, inheritSpeed);
             };
+            cat.onStrafeFired = (x, y, z, yawRad, pitchRad) => {
+                this.callbacks.onCatalinaStrafeFired?.(i, x, y, z, yawRad, pitchRad);
+            };
             cat.onEvaded = () => {
+                const localDist = Math.hypot(cat.x - this.submarine.x, cat.z - this.submarine.z);
+                if (localDist > CATALINA_LOOKOUT_ALERT_M + 200) return;
                 this.callbacks.onCombatMessage({
                     title: getCrewDialogue('catalinaEvaded'),
                     color: CREW_DIALOGUE_COLORS.success
@@ -280,6 +341,29 @@ export class AtlanticEncounterDirector {
 
     public getEscalationTier(): number {
         return this.escalationTier;
+    }
+
+    public onPromoteToHost(): void {
+        const tierCfg = BALANCE_CONFIG.encounters.escalation[this.escalationTier];
+        let activeCorvettes = 0;
+        for (let c = 0; c < this.corvettes.length; c++) {
+            this.corvettes[c].setEscalationProfile(
+                tierCfg.corvetteReloadMult,
+                tierCfg.corvetteChaseRangeM
+            );
+            if (this.corvettes[c].isActive) activeCorvettes++;
+        }
+        this.convoysSpawnedCount = Math.max(1, this.convoysSpawnedCount, this.convoysSunk);
+        this.corvettesSpawnedCount = Math.max(
+            this.corvettesSpawnedCount,
+            activeCorvettes + this.convoysSunk
+        );
+        this.progressionPhase =
+            this.corvettesSpawnedCount >= 1
+                ? 'ESCALATING'
+                : this.convoysSpawnedCount >= 1
+                  ? 'FIRST_CORVETTE'
+                  : 'OPENING';
     }
 
     public applyWorldSnapshot(snap: WorldSnapshotBuf, isKeyframe: boolean): void {
@@ -329,14 +413,19 @@ export class AtlanticEncounterDirector {
     }
 
     public notifyCatalinaShotDown(slotIndex: number): void {
-        if (slotIndex < 0 || slotIndex >= this.catalinaSlotCooldownSec.length) return;
-        this.catalinaSlotCooldownSec[slotIndex] = Phaser.Math.FloatBetween(
-            BALANCE_CONFIG.encounters.catalinaShotDownMinSec,
-            BALANCE_CONFIG.encounters.catalinaShotDownMaxSec
-        );
+        this.catalinaDirector.notifyShotDown(slotIndex);
     }
 
     public syncPlayerSunkFreighters(): void {
+        for (let c = 0; c < this.corvettes.length; c++) {
+            const cv = this.corvettes[c];
+            if (this.corvetteCountedSunk[c] === 0 && (cv.state === 'sinking' || cv.state === 'sunk')) {
+                if (cv.hp <= 0 && cv.state === 'sinking') {
+                    this.corvetteCountedSunk[c] = 1;
+                    this.corvettesSunk++;
+                }
+            }
+        }
         let changed = false;
         for (let i = 0; i < this.freighters.length; i++) {
             const f = this.freighters[i];
@@ -368,10 +457,7 @@ export class AtlanticEncounterDirector {
                     }
                 }
                 this.convoysSunk++;
-                const newTier = Math.min(
-                    this.convoysSunk,
-                    BALANCE_CONFIG.encounters.escalation.length - 1
-                );
+                const newTier = computeEscalationTier(this.convoysSunk);
                 if (newTier > this.escalationTier) {
                     this.escalationTier = newTier;
                     const tierCfg = BALANCE_CONFIG.encounters.escalation[this.escalationTier];
@@ -438,24 +524,20 @@ export class AtlanticEncounterDirector {
         shipsSunk: number,
         trackedVessel: TrackableSurfaceVessel | null
     ): void {
-        for (let i = 0; i < this.catalinaSlotCooldownSec.length; i++) {
-            if (this.catalinaSlotCooldownSec[i] > 0) {
-                this.catalinaSlotCooldownSec[i] = Math.max(
-                    0,
-                    this.catalinaSlotCooldownSec[i] - dt
-                );
-            }
-        }
+        this.catalinaDirector.stepCooldowns(dt);
         this.updateZoneAndLorientBase(dt, subTel);
+        if (this.replicaMode) return;
+        this.syncAnchorViews(subTel);
         this.updateZoneEncounterDirector(dt, subTel, shipsSunk, trackedVessel);
-        this.updateFixedRoutes(dt);
         if (
             subTel.damage.fuelPct <= 0 &&
-            (shipsSunk >= BALANCE_CONFIG.encounters.catalinaUnlockMerchantsSunk ||
-                this.convoysSunk >= 1) &&
+            (this.corvettesSpawnedCount >= CATALINA_UNLOCK_CORVETTES_SPAWNED ||
+                this.anchorRegistry.hasAnyHunted()) &&
+            !this.catalinaDirector.isGlobalCooldownActive() &&
             !this.atlanticMap.isInsideLorientSafeZone(this.submarine.x, this.submarine.z)
         ) {
-            const tierCfg = BALANCE_CONFIG.encounters.escalation[this.escalationTier];
+            const stage = this.convoysSunk + Math.floor(this.corvettesSunk * 0.5);
+            const metrics = computeProgressionMetrics(stage, this.metricsScratch);
             let activeCatalinas = 0;
             let freeSlot = -1;
             for (let i = 0; i < this.catalinas.length; i++) {
@@ -465,15 +547,26 @@ export class AtlanticEncounterDirector {
                     freeSlot = i;
                 }
             }
-            if (activeCatalinas < tierCfg.maxCatalinas && freeSlot >= 0) {
-                this.catalinas[freeSlot].setReattackStaggerOffset(
-                    activeCatalinas * BALANCE_CONFIG.encounters.catalinaStaggerSec
-                );
-                this.catalinas[freeSlot].forceSpawn(
-                    this.submarine.x,
-                    this.submarine.z,
-                    this.submarine.headingRad
-                );
+            if (activeCatalinas < metrics.maxCatalinas && freeSlot >= 0) {
+                if (
+                    sampleHunterThreatSpawn(
+                        NORTH_ATLANTIC_THEATER,
+                        this.anchorViews,
+                        this.submarine.x,
+                        this.submarine.z,
+                        2150,
+                        2400,
+                        true,
+                        this.threatSpawnScratch
+                    )
+                ) {
+                    this.catalinas[freeSlot].spawnFromDirection(
+                        this.submarine.x,
+                        this.submarine.z,
+                        this.threatSpawnScratch.bearingFromTargetRad,
+                        this.threatSpawnScratch.distM
+                    );
+                }
             }
         }
     }
@@ -499,25 +592,34 @@ export class AtlanticEncounterDirector {
             }
         }
 
-        const anchor = this.anchorRegistry.syncFromSubmarine(0, this.submarine, subTel);
-        const subInLorientSafe =
-            !this.localIsRenegade &&
-            this.atlanticMap.isInsideLorientSafeZone(anchor.x, anchor.z);
-
-        this.corvetteTargetCtx.x = anchor.x;
-        this.corvetteTargetCtx.z = anchor.z;
-        this.corvetteTargetCtx.vx = anchor.vx;
-        this.corvetteTargetCtx.vz = anchor.vz;
-        this.corvetteTargetCtx.depthState = anchor.depthState;
+        const localSlot = session.mode === 'MULTI' ? session.localSlot : 0;
+        const localFlags = this.localIsRenegade ? SUB_FLAG_RENEGADE : 0;
+        const localAnchor = this.anchorRegistry.syncFromSubmarine(
+            localSlot,
+            this.submarine,
+            subTel,
+            localFlags
+        );
 
         for (let i = 0; i < this.corvettes.length; i++) {
             const cv = this.corvettes[i];
-            cv.setSuppressFire(subInLorientSafe);
+            const target =
+                this.anchorRegistry.getNearestAlive(cv.x, cv.z, true, true) ?? localAnchor;
+            const targetInLorientSafe =
+                (target.flags & SUB_FLAG_RENEGADE) === 0 &&
+                this.atlanticMap.isInsideLorientSafeZone(target.x, target.z);
+            this.corvetteTargetCtx.x = target.x;
+            this.corvetteTargetCtx.z = target.z;
+            this.corvetteTargetCtx.vx = target.vx;
+            this.corvetteTargetCtx.vz = target.vz;
+            this.corvetteTargetCtx.depthState = target.depthState;
+
+            cv.setSuppressFire(targetInLorientSafe);
             cv.update(
                 dt,
                 timeSec,
                 this.corvetteTargetCtx,
-                subTel.stageConfig.aiDetectionMult,
+                target.slotId === localSlot ? subTel.stageConfig.aiDetectionMult : 1.0,
                 this.boundCorvetteShellImpact
             );
             if (cv.isAlive) {
@@ -527,8 +629,62 @@ export class AtlanticEncounterDirector {
 
         for (let i = 0; i < this.catalinas.length; i++) {
             const cat = this.catalinas[i];
+            if (!cat.isInScene) {
+                this.catalinaTargetSlot[i] = -1;
+            }
+            let target =
+                this.catalinaTargetSlot[i] >= 0
+                    ? this.anchorRegistry.anchors[this.catalinaTargetSlot[i]]
+                    : null;
             if (
-                subInLorientSafe ||
+                target &&
+                (!target.alive ||
+                    target.depthState === 'DEEP' ||
+                    (target.flags & SUB_FLAG_SPAWN_PROTECTED) !== 0 ||
+                    ((target.flags & SUB_FLAG_RENEGADE) === 0 &&
+                        this.atlanticMap.isInsideLorientSafeZone(target.x, target.z)))
+            ) {
+                target = null;
+                this.catalinaTargetSlot[i] = -1;
+            }
+            if (!target) {
+                let bestDistSq = Infinity;
+                for (let s = 0; s < this.anchorRegistry.anchors.length; s++) {
+                    const a = this.anchorRegistry.anchors[s];
+                    if (
+                        !a.alive ||
+                        a.depthState === 'DEEP' ||
+                        (a.flags & SUB_FLAG_SPAWN_PROTECTED) !== 0 ||
+                        ((a.flags & SUB_FLAG_RENEGADE) === 0 &&
+                            this.atlanticMap.isInsideLorientSafeZone(a.x, a.z))
+                    ) {
+                        continue;
+                    }
+                    const dx = a.x - cat.x;
+                    const dz = a.z - cat.z;
+                    const dSq = dx * dx + dz * dz;
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        target = a;
+                    }
+                }
+                if (target) {
+                    this.catalinaTargetSlot[i] = target.slotId;
+                } else {
+                    if (cat.isInScene) {
+                        cat.abortPursuit(
+                            NorthAtlanticMap3D.LORIENT_DOCK_X,
+                            NorthAtlanticMap3D.LORIENT_DOCK_Z
+                        );
+                    }
+                    continue;
+                }
+            }
+            const targetInLorientSafe =
+                (target.flags & SUB_FLAG_RENEGADE) === 0 &&
+                this.atlanticMap.isInsideLorientSafeZone(target.x, target.z);
+            if (
+                targetInLorientSafe ||
                 (cat.isInScene &&
                     this.atlanticMap.isInsideLorientSafeZone(cat.x, cat.z))
             ) {
@@ -537,21 +693,19 @@ export class AtlanticEncounterDirector {
                     NorthAtlanticMap3D.LORIENT_DOCK_Z
                 );
             }
-        }
 
-        this.catalinaSubCtx.x = this.submarine.x;
-        this.catalinaSubCtx.y = this.submarine.y;
-        this.catalinaSubCtx.z = this.submarine.z;
-        this.catalinaSubCtx.headingRad = this.submarine.headingRad;
-        this.catalinaSubCtx.depthM = subTel.depthM;
-        this.catalinaSubCtx.depthState = subTel.depthState;
-        this.catalinaSubCtx.periscopeWakeVis = subTel.periscopeWakeVis;
-        this.catalinaSubCtx.periscopeExtension = subTel.periscopeExtension;
-        this.catalinaSubCtx.lookoutRangeMult = this.submarine.getLookoutRangeMultiplier();
-        this.catalinaSubCtx.exposedCrewCount = this.submarine.getExposedCrewCount();
+            this.catalinaSubCtx.x = target.x;
+            this.catalinaSubCtx.y = target.y;
+            this.catalinaSubCtx.z = target.z;
+            this.catalinaSubCtx.headingRad = target.headingRad;
+            this.catalinaSubCtx.depthM = target.depthM;
+            this.catalinaSubCtx.depthState = target.depthState;
+            this.catalinaSubCtx.periscopeWakeVis = target.periscopeWakeVis;
+            this.catalinaSubCtx.periscopeExtension = target.periscopeExtension;
+            this.catalinaSubCtx.lookoutRangeMult = target.lookoutRangeMult;
+            this.catalinaSubCtx.exposedCrewCount = target.exposedCrewCount;
 
-        for (let i = 0; i < this.catalinas.length; i++) {
-            this.catalinas[i].update(dt, timeSec, this.catalinaSubCtx);
+            cat.update(dt, timeSec, this.catalinaSubCtx);
         }
     }
 
@@ -577,10 +731,67 @@ export class AtlanticEncounterDirector {
         this.lorientService.update(dt, this.submarine, subTel, this.localIsRenegade);
     }
 
+    private syncAnchorViews(subTel: SubmarineTelemetry3D): void {
+        const localSlot = session.mode === 'MULTI' ? session.localSlot : 0;
+        const localFlags = this.localIsRenegade ? SUB_FLAG_RENEGADE : 0;
+        this.anchorRegistry.syncFromSubmarine(
+            localSlot,
+            this.submarine,
+            subTel,
+            localFlags
+        );
+        for (let i = 0; i < this.anchorViews.length; i++) {
+            const src = this.anchorRegistry.anchors[i];
+            const dst = this.anchorViews[i];
+            dst.alive = src.alive;
+            dst.x = src.x;
+            dst.z = src.z;
+            dst.depthState =
+                src.depthState === 'DEEP' ? 2 : src.depthState === 'PERISCOPE' ? 1 : 0;
+            dst.flags = src.flags;
+        }
+    }
+
+    private pickActivePlayerAnchor(
+        requireVisibleAir: boolean,
+        excludeLorient: boolean
+    ): AnchorLike | null {
+        const n = this.anchorViews.length;
+        for (let step = 0; step < n; step++) {
+            const idx = (this.nextAnchorPickIdx + step) % n;
+            const a = this.anchorViews[idx];
+            if (!a.alive) continue;
+            if (requireVisibleAir) {
+                if (a.depthState === 2 || (a.flags & SUB_FLAG_SPAWN_PROTECTED) !== 0) {
+                    continue;
+                }
+            }
+            if (excludeLorient) {
+                if (
+                    (a.flags & SUB_FLAG_RENEGADE) === 0 &&
+                    this.atlanticMap.isInsideLorientSafeZone(a.x, a.z)
+                ) {
+                    continue;
+                }
+                if (
+                    Math.hypot(
+                        a.x - NorthAtlanticMap3D.LORIENT_DOCK_X,
+                        a.z - NorthAtlanticMap3D.LORIENT_DOCK_Z
+                    ) < ATLANTIC_GEO.LORIENT_AI_SPAWN_EXCLUSION_M
+                ) {
+                    continue;
+                }
+            }
+            this.nextAnchorPickIdx = (idx + 1) % n;
+            return a;
+        }
+        return null;
+    }
+
     private updateZoneEncounterDirector(
         dt: number,
         subTel: SubmarineTelemetry3D,
-        shipsSunk: number,
+        _shipsSunk: number,
         trackedVessel: TrackableSurfaceVessel | null
     ): void {
         if (this.replicaMode) {
@@ -592,8 +803,10 @@ export class AtlanticEncounterDirector {
         for (let i = 0; i < this.freighters.length; i++) {
             const f = this.freighters[i];
             if (!f.isActiveInScene) continue;
-            const d = Math.hypot(f.x - this.submarine.x, f.z - this.submarine.z);
-            if (d > despawnDistM && f !== trackedVessel) {
+            const d = this.anchorRegistry.getMinDistToAnyAlive(f.x, f.z);
+            const hitEastExit =
+                f.isAlive && shouldRecycleEastboundShip(NORTH_ATLANTIC_THEATER, f.x, f.z);
+            if ((d > despawnDistM && f !== trackedVessel) || hitEastExit) {
                 this.freighterGroupId[i] = 0;
                 this.freighterSunkByPlayer[i] = 0;
                 f.hide();
@@ -609,7 +822,7 @@ export class AtlanticEncounterDirector {
         for (let i = 0; i < this.corvettes.length; i++) {
             const cv = this.corvettes[i];
             if (!cv.isActive) continue;
-            const d = Math.hypot(cv.x - this.submarine.x, cv.z - this.submarine.z);
+            const d = this.anchorRegistry.getMinDistToAnyAlive(cv.x, cv.z);
             if (d > despawnDistM) {
                 cv.deactivate();
                 this.callbacks.onResetCorvetteSpot(i);
@@ -620,456 +833,262 @@ export class AtlanticEncounterDirector {
             }
         }
 
-        const zone = this.currentZoneId;
-        const inLorientSafe = zone === 'LORIENT_HARBOR';
+        const refAnchor =
+            this.pickActivePlayerAnchor(false, false) ?? this.anchorViews[0];
 
-        const desiredMinFreighters =
-            zone === 'US_COAST' ? 2 : zone === 'MID_ATLANTIC' ? 1 : 0;
-        const maxZoneFreighters =
-            zone === 'US_COAST' ? 4 : zone === 'MID_ATLANTIC' ? 2 : inLorientSafe ? 0 : 1;
-
-        if (activeFreighters < maxZoneFreighters && maxZoneFreighters > 0) {
+        // 1. Abertura didática: 1 único comboio Oeste -> Leste (> 1300m), sem corvetas
+        if (this.progressionPhase === 'OPENING') {
             this.freighterSpawnTimer -= dt;
-            if (
-                this.freighterSpawnTimer <= 0 &&
-                (activeFreighters < desiredMinFreighters || activeFreighters === 0)
-            ) {
-                const spawned = this.spawnZoneFreighterGroup(zone, subTel.depthState);
-                this.initialOpeningDone = true;
-                this.freighterSpawnTimer = spawned
-                    ? zone === 'US_COAST'
-                        ? Phaser.Math.FloatBetween(11, 19)
-                        : zone === 'MID_ATLANTIC'
-                          ? Phaser.Math.FloatBetween(14, 24)
-                          : Phaser.Math.FloatBetween(42, 75)
-                    : BALANCE_CONFIG.encounters.routePendingRecheckSec;
+            if (this.freighterSpawnTimer <= 0) {
+                const spawned = this.spawnWestboundConvoy(
+                    refAnchor,
+                    INITIAL_ENCOUNTER_SHIP_COUNT,
+                    0,
+                    INITIAL_ENCOUNTER_DIST_M,
+                    INITIAL_ENCOUNTER_DIST_M + 200,
+                    subTel.depthState,
+                    true
+                );
+                if (spawned) {
+                    this.progressionPhase = 'FIRST_CORVETTE';
+                    this.firstCorvetteTimer = FIRST_CORVETTE_DELAY_SEC;
+                    this.freighterSpawnTimer = 25;
+                } else {
+                    this.freighterSpawnTimer = BALANCE_CONFIG.encounters.routePendingRecheckSec;
+                }
             }
-        }
-
-        if (inLorientSafe) {
             return;
         }
 
-        const tierCfg = BALANCE_CONFIG.encounters.escalation[this.escalationTier];
-        const baseMaxZoneCorvettes =
-            zone === 'BISCAY_CHANNEL'
-                ? tierCfg.maxCorvettes
-                : zone === 'US_COAST'
-                  ? Math.max(1, tierCfg.maxCorvettes - 1)
-                  : shipsSunk >= 1
-                    ? Math.max(1, tierCfg.maxCorvettes - 2)
-                    : 0;
-        const maxZoneCorvettes = Math.min(tierCfg.maxCorvettes, baseMaxZoneCorvettes);
+        // 2. 1ª Corvette: após abertura, nasce a > 1300m já em trajetória de rastreio
+        if (this.progressionPhase === 'FIRST_CORVETTE') {
+            this.firstCorvetteTimer -= dt;
+            if (this.convoysSunk >= 1 || this.firstCorvetteTimer <= 0) {
+                const target =
+                    this.pickActivePlayerAnchor(false, true) ?? refAnchor;
+                const spawned = this.spawnHunterCorvette(target, subTel.depthState);
+                if (spawned) {
+                    this.progressionPhase = 'ESCALATING';
+                    const stage = this.convoysSunk + Math.floor(this.corvettesSunk * 0.5);
+                    const metrics = computeProgressionMetrics(stage, this.metricsScratch);
+                    this.freighterSpawnTimer = Math.min(this.freighterSpawnTimer, 10);
+                    this.corvetteSpawnTimer = metrics.corvetteIntervalSec;
+                } else {
+                    this.firstCorvetteTimer = BALANCE_CONFIG.encounters.routePendingRecheckSec;
+                }
+            }
+            return;
+        }
 
-        if (this.convoysSpawnedCount >= 2 && activeCorvettes < maxZoneCorvettes) {
-            this.corvetteSpawnTimer -= dt;
-            if (this.corvetteSpawnTimer <= 0) {
-                const spawned = this.spawnZoneCorvette(zone, subTel.depthState);
-                this.corvetteSpawnTimer = spawned
-                    ? zone === 'BISCAY_CHANNEL'
-                        ? Phaser.Math.FloatBetween(16, 32)
-                        : zone === 'US_COAST'
-                          ? Phaser.Math.FloatBetween(48, 84)
-                          : Phaser.Math.FloatBetween(115, 195)
+        // 3. Escalada exponencial: comboios escoltados Oeste -> Leste + corvetas caçadoras
+        const stage = this.convoysSunk + Math.floor(this.corvettesSunk * 0.5);
+        const metrics = computeProgressionMetrics(stage, this.metricsScratch);
+
+        if (activeFreighters < AtlanticEncounterDirector.MAX_FREIGHTERS) {
+            this.freighterSpawnTimer -= dt;
+            if (this.freighterSpawnTimer <= 0 || activeFreighters === 0) {
+                const minD = BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM;
+                const maxD = BALANCE_CONFIG.encounters.maxSurfaceSpawnDistanceM;
+                const spawned = this.spawnWestboundConvoy(
+                    refAnchor,
+                    metrics.convoySize,
+                    metrics.escortCount,
+                    minD,
+                    maxD,
+                    subTel.depthState,
+                    false
+                );
+                this.freighterSpawnTimer = spawned
+                    ? metrics.convoyIntervalSec
                     : BALANCE_CONFIG.encounters.routePendingRecheckSec;
             }
         }
 
+        if (activeCorvettes < metrics.maxCorvettes) {
+            this.corvetteSpawnTimer -= dt;
+            if (this.corvetteSpawnTimer <= 0) {
+                const target =
+                    this.pickActivePlayerAnchor(false, true) ?? refAnchor;
+                const spawned = this.spawnHunterCorvette(target, subTel.depthState);
+                this.corvetteSpawnTimer = spawned
+                    ? metrics.corvetteIntervalSec
+                    : BALANCE_CONFIG.encounters.routePendingRecheckSec;
+            }
+        }
+
+        // 4. Catalina: desbloqueia após 2ª corveta (ou HUNTED); cooldown global pós-abate 5-9 min
         let activeCatalinas = 0;
         for (let i = 0; i < this.catalinas.length; i++) {
             if (this.catalinas[i].isInScene) {
                 activeCatalinas++;
             }
         }
-        // Cada slot de Catalina fica vinculado à sua zona geográfica (máx. 1 por área)
-        const zoneSlot = getCatalinaSlotForZone(zone);
-        const freeCatalinaSlot =
-            zoneSlot >= 0 &&
-            zoneSlot < this.catalinas.length &&
-            !this.catalinas[zoneSlot].isInScene &&
-            this.catalinaSlotCooldownSec[zoneSlot] <= 0
-                ? zoneSlot
-                : -1;
 
-        const allowCatalina =
-            (shipsSunk >= BALANCE_CONFIG.encounters.catalinaUnlockMerchantsSunk ||
-                this.convoysSunk >= 1) &&
-            activeCatalinas < tierCfg.maxCatalinas &&
-            freeCatalinaSlot >= 0 &&
-            (zone === 'BISCAY_CHANNEL' ||
-                zone === 'US_COAST' ||
-                (zone === 'MID_ATLANTIC' &&
-                    Math.abs(this.submarine.x) > NorthAtlanticMap3D.WORLD_WIDTH * 0.17));
+        const catalinaUnlocked =
+            this.corvettesSpawnedCount >= CATALINA_UNLOCK_CORVETTES_SPAWNED ||
+            this.anchorRegistry.hasAnyHunted();
 
-        if (allowCatalina) {
-            this.catalinaSpawnTimer -= dt;
-            if (this.catalinaSpawnTimer <= 0) {
-                if (subTel.depthState !== 'DEEP') {
-                    this.spawnZoneCatalina(zone, freeCatalinaSlot, activeCatalinas);
-                    this.catalinaSpawnTimer =
-                        zone === 'BISCAY_CHANNEL'
-                            ? Phaser.Math.FloatBetween(18, 36)
-                            : zone === 'US_COAST'
-                              ? Phaser.Math.FloatBetween(45, 80)
-                              : Phaser.Math.FloatBetween(185, 270);
-                } else {
-                    this.catalinaSpawnTimer = 10;
+        if (
+            catalinaUnlocked &&
+            !this.catalinaDirector.isGlobalCooldownActive() &&
+            activeCatalinas < metrics.maxCatalinas
+        ) {
+            const catTarget = this.pickActivePlayerAnchor(true, true);
+            if (catTarget) {
+                const targetZone = this.atlanticMap.getZoneAt(catTarget.x, catTarget.z).id;
+                const airZone =
+                    targetZone === 'LORIENT_HARBOR' ? 'BISCAY_CHANNEL' : targetZone;
+                const zoneSlot = getCatalinaSlotForZone(airZone);
+                if (
+                    zoneSlot >= 0 &&
+                    zoneSlot < this.catalinas.length &&
+                    !this.catalinas[zoneSlot].isInScene &&
+                    this.catalinaDirector.canSpawnInSlot(zoneSlot)
+                ) {
+                    this.catalinaSpawnTimer -= dt;
+                    if (this.catalinaSpawnTimer <= 0) {
+                        if (
+                            sampleHunterThreatSpawn(
+                                NORTH_ATLANTIC_THEATER,
+                                this.anchorViews,
+                                catTarget.x,
+                                catTarget.z,
+                                2150,
+                                2400,
+                                true,
+                                this.threatSpawnScratch
+                            )
+                        ) {
+                            this.catalinas[zoneSlot].spawnFromDirection(
+                                catTarget.x,
+                                catTarget.z,
+                                this.threatSpawnScratch.bearingFromTargetRad,
+                                this.threatSpawnScratch.distM
+                            );
+                            this.catalinaSpawnTimer = Phaser.Math.FloatBetween(24, 48);
+                        } else {
+                            this.catalinaSpawnTimer =
+                                BALANCE_CONFIG.encounters.routePendingRecheckSec;
+                        }
+                    }
                 }
             }
         }
     }
 
-    private getCameraForwardYawRad(): number {
-        const dx = this.world3d.cameraTarget.x - this.world3d.cameraEye.x;
-        const dz = this.world3d.cameraTarget.z - this.world3d.cameraEye.z;
-        return dx * dx + dz * dz > 1e-4 ? Math.atan2(dx, -dz) : this.submarine.headingRad;
-    }
-
-    private isValidSurfaceSpawnPoint(
-        x: number,
-        z: number,
+    private spawnWestboundConvoy(
+        refAnchor: AnchorLike,
+        desiredShips: number,
+        desiredEscorts: number,
         minDistM: number,
-        lorientMarginM = 0
+        maxDistM: number,
+        depthState: DepthState,
+        isOpening: boolean
     ): boolean {
-        if (
-            x < -NorthAtlanticMap3D.HALF_WIDTH + 150 ||
-            x > NorthAtlanticMap3D.HALF_WIDTH - 150 ||
-            Math.abs(z) > NorthAtlanticMap3D.PATROL_HALF_Z - 80
-        ) {
-            return false;
-        }
-        if (
-            this.atlanticMap.isPointOnLand(x, z) ||
-            this.atlanticMap.isInsideLorientSafeZone(x, z, lorientMarginM)
-        ) {
-            return false;
-        }
-        const dx = x - this.submarine.x;
-        const dz = z - this.submarine.z;
-        return dx * dx + dz * dz >= minDistM * minDistM;
-    }
-
-    private sampleBearingOutsideCameraCone(
-        camForwardYawRad: number,
-        attempt: number,
-        rearOnlyAttempts: number
-    ): number {
-        if (attempt < rearOnlyAttempts) {
-            const side = Math.random() < 0.5 ? -1 : 1;
-            return Phaser.Math.Angle.Wrap(
-                camForwardYawRad + side * Phaser.Math.FloatBetween(Math.PI * 0.55, Math.PI)
-            );
-        }
-        return Phaser.Math.FloatBetween(-Math.PI, Math.PI);
-    }
-
-    private spawnZoneFreighterGroup(zone: AtlanticZoneId, depthState: DepthState): boolean {
         let freeCount = 0;
-        for (let i = 0; i < this.freighters.length; i++) {
+        for (let i = 0; i < this.freighters.length && freeCount < desiredShips; i++) {
             if (!this.freighters[i].isActiveInScene) {
                 this.freeFreighterSlots[freeCount++] = i;
             }
         }
         if (freeCount === 0) return false;
 
-        if (!this.initialOpeningDone) {
-            const count = Math.min(freeCount, Math.random() < 0.5 ? 1 : 2);
-            const distM = BALANCE_CONFIG.encounters.initialEncounterDistM;
-            const longSpacing =
-                TargetShip3D.HALF_LENGTH * 2 * BALANCE_CONFIG.encounters.convoyLongitudinalSpacingMult;
-            const courseHeading = Phaser.Math.Angle.Wrap(Math.PI + Phaser.Math.FloatBetween(-0.22, 0.22));
-            const sinH = Math.sin(courseHeading);
-            const cosH = Math.cos(courseHeading);
-
-            let foundOpening = false;
-            for (let attempt = 0; attempt < 16; attempt++) {
-                const baseBrg = Phaser.Math.FloatBetween(Math.PI * 0.08, Math.PI * 0.38);
-                const sx = this.submarine.x + Math.sin(baseBrg) * distM;
-                const sz = this.submarine.z - Math.cos(baseBrg) * distM;
-
-                let allValid = true;
-                for (let i = 0; i < count; i++) {
-                    const ox = sx - sinH * (i * longSpacing);
-                    const oz = sz + cosH * (i * longSpacing);
-                    this.candShipX[i] = ox;
-                    this.candShipZ[i] = oz;
-                    if (
-                        ox > NorthAtlanticMap3D.HALF_WIDTH - 180 ||
-                        Math.abs(oz) > NorthAtlanticMap3D.PATROL_HALF_Z - 80 ||
-                        this.atlanticMap.isPointOnLand(ox, oz) ||
-                        this.atlanticMap.isInsideLorientSafeZone(ox, oz)
-                    ) {
-                        allValid = false;
-                        break;
-                    }
-                }
-                if (allValid) {
-                    foundOpening = true;
-                    break;
-                }
+        let escortCount = 0;
+        for (let c = 0; c < this.corvettes.length && escortCount < desiredEscorts; c++) {
+            if (!this.corvettes[c].isActive) {
+                escortCount++;
             }
-
-            if (!foundOpening) return false;
-
-            const openGroupId = this.nextConvoyGroupId++;
-            for (let i = 0; i < count; i++) {
-                const slot = this.freeFreighterSlots[i];
-                const ship = this.freighters[slot];
-                this.freighterGroupId[slot] = openGroupId;
-                this.freighterSunkByPlayer[slot] = 0;
-                ship.spawnOnCourse(this.candShipX[i], this.candShipZ[i], courseHeading, {
-                    speedOverride: Phaser.Math.FloatBetween(6.8, 8.8)
-                });
-                this.callbacks.onResetFreighterSpot(slot);
-            }
-            this.convoysSpawnedCount++;
-            return true;
         }
 
-        const minSpawnDist = BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM;
-        const maxSpawnDist = BALANCE_CONFIG.encounters.maxSurfaceSpawnDistanceM;
-        const camForwardYaw = this.getCameraForwardYawRad();
+        const longSpacing =
+            TargetShip3D.HALF_LENGTH * 2 * BALANCE_CONFIG.encounters.convoyLongitudinalSpacingMult;
+        const latSpacing =
+            TargetShip3D.COLLISION_RADIUS * 0.65 * BALANCE_CONFIG.encounters.convoyLateralSpacingMult;
 
-        let spawnedCount = 0;
-        let groupCourseRad = 0;
-        let groupSpeed = 4.6;
+        const courseHeading = sampleWestboundConvoySpawn(
+            NORTH_ATLANTIC_THEATER,
+            this.anchorViews,
+            refAnchor.x,
+            refAnchor.z,
+            freeCount,
+            escortCount,
+            longSpacing,
+            latSpacing,
+            minDistM,
+            maxDistM,
+            this.candShipX,
+            this.candShipZ,
+            this.candEscortX,
+            this.candEscortZ
+        );
+        if (Number.isNaN(courseHeading)) return false;
 
-        if (zone === 'US_COAST') {
-            const convoySize = Math.min(freeCount, Phaser.Math.Between(2, 4));
-            const headingSouth =
-                this.submarine.z > NorthAtlanticMap3D.PATROL_HALF_Z * 0.45
-                    ? true
-                    : this.submarine.z < -NorthAtlanticMap3D.PATROL_HALF_Z * 0.45
-                      ? false
-                      : Math.random() < 0.5;
-            groupCourseRad = headingSouth ? Math.PI : 0;
-            groupSpeed = Phaser.Math.FloatBetween(4.35, 4.85);
+        const groupId = this.nextConvoyGroupId++;
+        const groupSpeed = isOpening
+            ? Phaser.Math.FloatBetween(
+                  INITIAL_ENCOUNTER_SPEED_MIN_MPS,
+                  INITIAL_ENCOUNTER_SPEED_MAX_MPS
+              )
+            : Phaser.Math.FloatBetween(4.8, 6.6);
 
-            const sinH = Math.sin(groupCourseRad);
-            const cosH = Math.cos(groupCourseRad);
-            const rightX = cosH;
-            const rightZ = sinH;
-
-            let freeCvIdx = -1;
-            if (convoySize >= 3 && Math.random() < 0.72) {
-                for (let c = 0; c < this.corvettes.length; c++) {
-                    if (!this.corvettes[c].isActive) {
-                        freeCvIdx = c;
-                        break;
-                    }
-                }
-            }
-
-            let foundFormation = false;
-            for (let attempt = 0; attempt < 16; attempt++) {
-                const brg = this.sampleBearingOutsideCameraCone(camForwardYaw, attempt, 12);
-                const dist = Phaser.Math.FloatBetween(minSpawnDist, maxSpawnDist);
-                let anchorX = this.submarine.x + Math.sin(brg) * dist;
-                let anchorZ = this.submarine.z - Math.cos(brg) * dist;
-
-                let minHullDistSq = Infinity;
-                for (let k = 0; k < convoySize; k++) {
-                    const col = k % 2 === 0 ? -1 : 1;
-                    const row = Math.floor(k / 2);
-                    const lateral = convoySize === 2 ? col * 42 : col * 46;
-                    const behind = row * 105 + (col > 0 ? 22 : 0);
-                    const sx = anchorX + rightX * lateral - sinH * behind;
-                    const sz = anchorZ + rightZ * lateral + cosH * behind;
-                    this.candShipX[k] = sx;
-                    this.candShipZ[k] = sz;
-                    const dSq =
-                        (sx - this.submarine.x) * (sx - this.submarine.x) +
-                        (sz - this.submarine.z) * (sz - this.submarine.z);
-                    if (dSq < minHullDistSq) minHullDistSq = dSq;
-                }
-
-                if (freeCvIdx >= 0) {
-                    const ex = anchorX + sinH * 95 + cosH * 90;
-                    const ez = anchorZ - cosH * 95 + sinH * 90;
-                    this.candEscortX[0] = ex;
-                    this.candEscortZ[0] = ez;
-                    const dSq =
-                        (ex - this.submarine.x) * (ex - this.submarine.x) +
-                        (ez - this.submarine.z) * (ez - this.submarine.z);
-                    if (dSq < minHullDistSq) minHullDistSq = dSq;
-                }
-
-                if (minHullDistSq < minSpawnDist * minSpawnDist) {
-                    const pushBack = minSpawnDist - Math.sqrt(minHullDistSq) + 40;
-                    anchorX -= sinH * pushBack;
-                    anchorZ += cosH * pushBack;
-                    for (let k = 0; k < convoySize; k++) {
-                        const col = k % 2 === 0 ? -1 : 1;
-                        const row = Math.floor(k / 2);
-                        const lateral = convoySize === 2 ? col * 42 : col * 46;
-                        const behind = row * 105 + (col > 0 ? 22 : 0);
-                        this.candShipX[k] = anchorX + rightX * lateral - sinH * behind;
-                        this.candShipZ[k] = anchorZ + rightZ * lateral + cosH * behind;
-                    }
-                    if (freeCvIdx >= 0) {
-                        this.candEscortX[0] = anchorX + sinH * 95 + cosH * 90;
-                        this.candEscortZ[0] = anchorZ - cosH * 95 + sinH * 90;
-                    }
-                }
-
-                let allValid = true;
-                for (let k = 0; k < convoySize; k++) {
-                    if (!this.isValidSurfaceSpawnPoint(this.candShipX[k], this.candShipZ[k], minSpawnDist)) {
-                        allValid = false;
-                        break;
-                    }
-                }
-                if (
-                    allValid &&
-                    freeCvIdx >= 0 &&
-                    !this.isValidSurfaceSpawnPoint(this.candEscortX[0], this.candEscortZ[0], minSpawnDist)
-                ) {
-                    allValid = false;
-                }
-
-                if (allValid) {
-                    foundFormation = true;
-                    break;
-                }
-            }
-
-            if (!foundFormation) return false;
-
-            const usGroupId = this.nextConvoyGroupId++;
-            for (let k = 0; k < convoySize; k++) {
-                const slotIdx = this.freeFreighterSlots[k];
-                this.freighterGroupId[slotIdx] = usGroupId;
-                this.freighterSunkByPlayer[slotIdx] = 0;
-                this.freighters[slotIdx].spawnOnCourse(
-                    this.candShipX[k],
-                    this.candShipZ[k],
-                    groupCourseRad,
-                    {
-                        highValue: true,
-                        speedOverride: groupSpeed,
-                        presetSeed: 3 + k
-                    }
-                );
-                this.freighters[slotIdx].setHiddenInDeep(depthState === 'DEEP');
-                this.callbacks.onResetFreighterSpot(slotIdx);
-                spawnedCount++;
-            }
-
-            if (freeCvIdx >= 0) {
-                const freeCv = this.corvettes[freeCvIdx];
-                freeCv.activateEscort(
-                    this.candEscortX[0],
-                    this.candEscortZ[0],
-                    groupCourseRad,
-                    groupSpeed
-                );
-                freeCv.setHiddenInDeep(depthState === 'DEEP');
-                this.callbacks.onResetCorvetteSpot(freeCvIdx);
-            }
-        } else if (zone === 'MID_ATLANTIC') {
-            const count = Math.min(freeCount, Math.random() < 0.55 ? 1 : 2);
-            const headingEast = Math.random() < 0.5;
-            groupCourseRad = headingEast ? Math.PI * 0.5 : -Math.PI * 0.5;
-            groupSpeed = Phaser.Math.FloatBetween(3.9, 4.45);
-            const sinH = Math.sin(groupCourseRad);
-
-            let foundFormation = false;
-            for (let attempt = 0; attempt < 16; attempt++) {
-                const spawnAng = this.sampleBearingOutsideCameraCone(camForwardYaw, attempt, 12);
-                const spawnDist = Phaser.Math.FloatBetween(minSpawnDist, maxSpawnDist);
-                const leaderX = this.submarine.x + Math.sin(spawnAng) * spawnDist;
-                const leaderZ = this.submarine.z - Math.cos(spawnAng) * spawnDist;
-
-                let allValid = true;
-                for (let k = 0; k < count; k++) {
-                    const sx = leaderX - sinH * (k * 105);
-                    const sz = leaderZ + k * 58;
-                    this.candShipX[k] = sx;
-                    this.candShipZ[k] = sz;
-                    if (!this.isValidSurfaceSpawnPoint(sx, sz, minSpawnDist)) {
-                        allValid = false;
-                        break;
-                    }
-                }
-                if (allValid) {
-                    foundFormation = true;
-                    break;
-                }
-            }
-
-            if (!foundFormation) return false;
-
-            const midGroupId = this.nextConvoyGroupId++;
-            for (let k = 0; k < count; k++) {
-                const slotIdx = this.freeFreighterSlots[k];
-                this.freighterGroupId[slotIdx] = midGroupId;
-                this.freighterSunkByPlayer[slotIdx] = 0;
-                this.freighters[slotIdx].spawnOnCourse(
-                    this.candShipX[k],
-                    this.candShipZ[k],
-                    groupCourseRad,
-                    {
-                        highValue: false,
-                        speedOverride: groupSpeed
-                    }
-                );
-                this.freighters[slotIdx].setHiddenInDeep(depthState === 'DEEP');
-                this.callbacks.onResetFreighterSpot(slotIdx);
-                spawnedCount++;
-            }
-        } else if (zone === 'BISCAY_CHANNEL') {
-            let foundSpot = false;
-            let sx = 0;
-            let sz = 0;
-            for (let attempt = 0; attempt < 16; attempt++) {
-                const brg = this.sampleBearingOutsideCameraCone(camForwardYaw, attempt, 12);
-                const dist = Phaser.Math.FloatBetween(minSpawnDist, maxSpawnDist);
-                const cx = this.submarine.x + Math.sin(brg) * dist;
-                const cz = this.submarine.z - Math.cos(brg) * dist;
-                if (this.isValidSurfaceSpawnPoint(cx, cz, minSpawnDist, 80)) {
-                    sx = cx;
-                    sz = cz;
-                    foundSpot = true;
-                    break;
-                }
-            }
-            if (!foundSpot) return false;
-
-            const slotIdx = this.freeFreighterSlots[0];
-            this.freighterGroupId[slotIdx] = this.nextConvoyGroupId++;
+        for (let i = 0; i < freeCount; i++) {
+            const slotIdx = this.freeFreighterSlots[i];
+            this.freighterGroupId[slotIdx] = groupId;
             this.freighterSunkByPlayer[slotIdx] = 0;
-            groupCourseRad =
-                sx > NorthAtlanticMap3D.HALF_WIDTH - 420 ? -Math.PI * 0.55 : Math.PI * 0.45;
-            this.freighters[slotIdx].spawnOnCourse(sx, sz, groupCourseRad, {
-                highValue: false
-            });
+            this.freighters[slotIdx].spawnOnCourse(
+                this.candShipX[i],
+                this.candShipZ[i],
+                courseHeading,
+                {
+                    highValue: !isOpening && freeCount >= 3,
+                    speedOverride: groupSpeed,
+                    presetSeed: isOpening ? undefined : 3 + i
+                }
+            );
             this.freighters[slotIdx].setHiddenInDeep(depthState === 'DEEP');
             this.callbacks.onResetFreighterSpot(slotIdx);
-            spawnedCount = 1;
+        }
+        this.convoysSpawnedCount++;
+
+        let ePlaced = 0;
+        for (let c = 0; c < this.corvettes.length && ePlaced < escortCount; c++) {
+            const cv = this.corvettes[c];
+            if (!cv.isActive) {
+                this.corvetteCountedSunk[c] = 0;
+                cv.activateEscort(
+                    this.candEscortX[ePlaced],
+                    this.candEscortZ[ePlaced],
+                    courseHeading,
+                    groupSpeed
+                );
+                cv.setHiddenInDeep(depthState === 'DEEP');
+                this.callbacks.onResetCorvetteSpot(c);
+                this.corvettesSpawnedCount++;
+                ePlaced++;
+            }
         }
 
-        if (spawnedCount > 0) {
+        if (!isOpening) {
             if (depthState === 'DEEP') {
                 this.callbacks.onCombatMessage({
                     title: getCrewDialogue(
-                        spawnedCount >= 2 ? 'hydrophoneConvoy' : 'hydrophoneMerchant'
+                        freeCount >= 2 ? 'hydrophoneConvoy' : 'hydrophoneMerchant'
                     ),
                     color: CREW_DIALOGUE_COLORS.acoustic
                 });
             } else if (depthState === 'PERISCOPE') {
                 this.callbacks.onCombatMessage({
                     title: getCrewDialogue(
-                        spawnedCount >= 2 ? 'periscopeConvoy' : 'periscopeContact'
+                        freeCount >= 2 ? 'periscopeConvoy' : 'periscopeContact'
                     ),
                     color: CREW_DIALOGUE_COLORS.acoustic
                 });
             }
-            return true;
         }
-        return false;
+        return true;
     }
 
-    private spawnZoneCorvette(_zone: AtlanticZoneId, depthState: DepthState): boolean {
+    private spawnHunterCorvette(target: AnchorLike, depthState: DepthState): boolean {
         let freeCvIdx = -1;
         for (let i = 0; i < this.corvettes.length; i++) {
             if (!this.corvettes[i].isActive) {
@@ -1079,72 +1098,39 @@ export class AtlanticEncounterDirector {
         }
         if (freeCvIdx < 0) return false;
 
-        const orbitR = 75;
-        const minSpawnDist = BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM;
+        const minSpawnDist = Math.max(
+            MIN_ENCOUNTER_SPAWN_DIST_M,
+            BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM
+        );
         const maxSpawnDist = BALANCE_CONFIG.encounters.maxSurfaceSpawnDistanceM;
-        const camForwardYaw = this.getCameraForwardYawRad();
 
-        let cx = 0;
-        let cz = 0;
-        let foundSpot = false;
-        for (let attempt = 0; attempt < 16; attempt++) {
-            const spawnBearing = this.sampleBearingOutsideCameraCone(camForwardYaw, attempt, 12);
-            const spawnDistance = Phaser.Math.FloatBetween(
-                minSpawnDist + orbitR,
-                Math.max(minSpawnDist + orbitR + 20, maxSpawnDist - orbitR)
-            );
-            const candX = this.submarine.x + Math.sin(spawnBearing) * spawnDistance;
-            const candZ = this.submarine.z - Math.cos(spawnBearing) * spawnDistance;
-            if (this.isValidSurfaceSpawnPoint(candX, candZ, minSpawnDist + orbitR, orbitR + 40)) {
-                cx = candX;
-                cz = candZ;
-                foundSpot = true;
-                break;
-            }
+        if (
+            !sampleHunterThreatSpawn(
+                NORTH_ATLANTIC_THEATER,
+                this.anchorViews,
+                target.x,
+                target.z,
+                minSpawnDist,
+                maxSpawnDist,
+                false,
+                this.threatSpawnScratch
+            )
+        ) {
+            return false;
         }
-
-        if (!foundSpot) return false;
 
         const freeCv = this.corvettes[freeCvIdx];
-        freeCv.activate(cx, cz, orbitR);
+        this.corvetteCountedSunk[freeCvIdx] = 0;
+        freeCv.activateHunter(
+            this.threatSpawnScratch.x,
+            this.threatSpawnScratch.z,
+            target.x,
+            target.z
+        );
         freeCv.setHiddenInDeep(depthState === 'DEEP');
         this.callbacks.onResetCorvetteSpot(freeCvIdx);
+        this.corvettesSpawnedCount++;
         return true;
-    }
-
-    private spawnZoneCatalina(
-        zone: AtlanticZoneId,
-        slotIndex: number,
-        activeCountBeforeSpawn: number
-    ): void {
-        const cat = this.catalinas[slotIndex];
-        cat.setReattackStaggerOffset(
-            activeCountBeforeSpawn * BALANCE_CONFIG.encounters.catalinaStaggerSec
-        );
-        const angularOffset = activeCountBeforeSpawn * Phaser.Math.DegToRad(95);
-        if (zone === 'US_COAST') {
-            const westBearing = Phaser.Math.Angle.Wrap(
-                -Math.PI * 0.5 + Phaser.Math.FloatBetween(-0.52, 0.52) + angularOffset
-            );
-            cat.spawnFromDirection(this.submarine.x, this.submarine.z, westBearing);
-        } else if (zone === 'BISCAY_CHANNEL') {
-            const ukAirbaseX = NorthAtlanticMap3D.HALF_WIDTH - 40;
-            const ukAirbaseZ = -340;
-            const brgToUk = Math.atan2(
-                ukAirbaseX - this.submarine.x,
-                -(ukAirbaseZ - this.submarine.z)
-            );
-            const jittered = Phaser.Math.Angle.Wrap(
-                brgToUk + Phaser.Math.FloatBetween(-0.38, 0.38) + angularOffset
-            );
-            cat.spawnFromDirection(this.submarine.x, this.submarine.z, jittered);
-        } else {
-            cat.forceSpawn(
-                this.submarine.x,
-                this.submarine.z,
-                Phaser.Math.Angle.Wrap(this.submarine.headingRad + angularOffset)
-            );
-        }
     }
 
     private keepFreighterInNavigableWaters(ship: TargetShip3D): void {
@@ -1194,222 +1180,5 @@ export class AtlanticEncounterDirector {
             const sign = Math.sign(cv.z);
             cv.repelFromObstacle(cv.x, sign * maxCorridorZ, 0, -sign);
         }
-    }
-
-    private updateFixedRoutes(dt: number): void {
-        for (let r = 0; r < this.fixedRoutes.length; r++) {
-            const route = this.fixedRoutes[r];
-            if (!route.active) {
-                route.cooldownSec -= dt;
-                if (route.cooldownSec <= 0) {
-                    this.spawnFixedRouteConvoy(route);
-                }
-                continue;
-            }
-
-            let anyAliveBeforeEnd = false;
-            const fwdX = Math.sin(route.headingRad);
-            const fwdZ = -Math.cos(route.headingRad);
-            for (let i = 0; i < route.shipCount; i++) {
-                const idx = route.shipIndices[i];
-                if (idx < 0 || idx >= this.freighters.length) continue;
-                const ship = this.freighters[idx];
-                if (!ship.isActiveInScene || !ship.isAlive) continue;
-                const toEnd = (route.endX - ship.x) * fwdX + (route.endZ - ship.z) * fwdZ;
-                if (toEnd > 0) {
-                    anyAliveBeforeEnd = true;
-                } else {
-                    this.freighterGroupId[idx] = 0;
-                    this.freighterSunkByPlayer[idx] = 0;
-                    ship.deactivate();
-                }
-            }
-
-            if (!anyAliveBeforeEnd) {
-                route.active = false;
-                route.cooldownSec = BALANCE_CONFIG.encounters.routeRespawnCooldownSec;
-                for (let i = 0; i < 4; i++) {
-                    route.shipIndices[i] = -1;
-                }
-                route.shipCount = 0;
-            }
-        }
-    }
-
-    private tryPlaceFixedRouteConvoy(
-        route: FixedRouteSlot,
-        startX: number,
-        startZ: number,
-        endX: number,
-        endZ: number,
-        desiredCount: number,
-        desiredEscorts: number,
-        minDistM: number
-    ): boolean {
-        let freeFreighterCount = 0;
-        for (let f = 0; f < this.freighters.length && freeFreighterCount < desiredCount; f++) {
-            if (!this.freighters[f].isActiveInScene) {
-                this.freeFreighterSlots[freeFreighterCount++] = f;
-            }
-        }
-        if (freeFreighterCount === 0) return false;
-
-        const count = freeFreighterCount;
-        const headingRad = Math.atan2(endX - startX, -(endZ - startZ));
-        const sinH = Math.sin(headingRad);
-        const cosH = Math.cos(headingRad);
-        const longSpacing =
-            TargetShip3D.HALF_LENGTH * 2 * BALANCE_CONFIG.encounters.convoyLongitudinalSpacingMult;
-        const latSpacing =
-            TargetShip3D.COLLISION_RADIUS * 0.65 * BALANCE_CONFIG.encounters.convoyLateralSpacingMult;
-
-        let sx = startX;
-        let sz = startZ;
-        let minHullDistSq = Infinity;
-
-        for (let i = 0; i < count; i++) {
-            const col = count >= 3 ? i % 2 : 0;
-            const row = count >= 3 ? Math.floor(i / 2) : i;
-            const latOffset = count >= 3 ? (col === 0 ? -latSpacing * 0.5 : latSpacing * 0.5) : 0;
-            const px = sx - sinH * (row * longSpacing) + cosH * latOffset;
-            const pz = sz + cosH * (row * longSpacing) + sinH * latOffset;
-            this.candShipX[i] = px;
-            this.candShipZ[i] = pz;
-            const dSq =
-                (px - this.submarine.x) * (px - this.submarine.x) +
-                (pz - this.submarine.z) * (pz - this.submarine.z);
-            if (dSq < minHullDistSq) minHullDistSq = dSq;
-        }
-
-        let escortCount = 0;
-        for (let c = 0; c < this.corvettes.length && escortCount < desiredEscorts; c++) {
-            if (!this.corvettes[c].isAlive && !this.corvettes[c].isActive) {
-                const side = escortCount === 0 ? -1 : 1;
-                const exPos = sx + sinH * 90 + cosH * (side * 115);
-                const ezPos = sz - cosH * 90 + sinH * (side * 115);
-                this.candEscortX[escortCount] = exPos;
-                this.candEscortZ[escortCount] = ezPos;
-                const dSq =
-                    (exPos - this.submarine.x) * (exPos - this.submarine.x) +
-                    (ezPos - this.submarine.z) * (ezPos - this.submarine.z);
-                if (dSq < minHullDistSq) minHullDistSq = dSq;
-                escortCount++;
-            }
-        }
-
-        if (minHullDistSq < minDistM * minDistM) {
-            const pushBack = minDistM - Math.sqrt(minHullDistSq) + 40;
-            sx -= sinH * pushBack;
-            sz += cosH * pushBack;
-            for (let i = 0; i < count; i++) {
-                const col = count >= 3 ? i % 2 : 0;
-                const row = count >= 3 ? Math.floor(i / 2) : i;
-                const latOffset = count >= 3 ? (col === 0 ? -latSpacing * 0.5 : latSpacing * 0.5) : 0;
-                this.candShipX[i] = sx - sinH * (row * longSpacing) + cosH * latOffset;
-                this.candShipZ[i] = sz + cosH * (row * longSpacing) + sinH * latOffset;
-            }
-            for (let e = 0; e < escortCount; e++) {
-                const side = e === 0 ? -1 : 1;
-                this.candEscortX[e] = sx + sinH * 90 + cosH * (side * 115);
-                this.candEscortZ[e] = sz - cosH * 90 + sinH * (side * 115);
-            }
-        }
-
-        for (let i = 0; i < count; i++) {
-            if (!this.isValidSurfaceSpawnPoint(this.candShipX[i], this.candShipZ[i], minDistM)) {
-                return false;
-            }
-        }
-        for (let e = 0; e < escortCount; e++) {
-            if (!this.isValidSurfaceSpawnPoint(this.candEscortX[e], this.candEscortZ[e], minDistM)) {
-                return false;
-            }
-        }
-
-        route.lastStartX = sx;
-        route.lastStartZ = sz;
-        route.lastEndX = endX;
-        route.lastEndZ = endZ;
-        route.endX = endX;
-        route.endZ = endZ;
-        route.headingRad = Math.atan2(endX - sx, -(endZ - sz));
-
-        const fixedGroupId = this.nextConvoyGroupId++;
-        for (let i = 0; i < count; i++) {
-            const fIdx = this.freeFreighterSlots[i];
-            this.freighterGroupId[fIdx] = fixedGroupId;
-            this.freighterSunkByPlayer[fIdx] = 0;
-            this.freighters[fIdx].spawnOnCourse(
-                this.candShipX[i],
-                this.candShipZ[i],
-                route.headingRad,
-                { speedOverride: Phaser.Math.FloatBetween(5.2, 7.6) }
-            );
-            this.callbacks.onResetFreighterSpot(fIdx);
-            route.shipIndices[i] = fIdx;
-        }
-        route.shipCount = count;
-        route.active = true;
-        this.convoysSpawnedCount++;
-
-        let ePlaced = 0;
-        for (let c = 0; c < this.corvettes.length && ePlaced < escortCount; c++) {
-            const cv = this.corvettes[c];
-            if (!cv.isAlive && !cv.isActive) {
-                cv.activateEscort(
-                    this.candEscortX[ePlaced],
-                    this.candEscortZ[ePlaced],
-                    route.headingRad,
-                    6.2
-                );
-                this.callbacks.onResetCorvetteSpot(c);
-                ePlaced++;
-            }
-        }
-
-        return true;
-    }
-
-    private spawnFixedRouteConvoy(route: FixedRouteSlot): void {
-        const minSubDist = BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM;
-        const tierCfg = BALANCE_CONFIG.encounters.escalation[this.escalationTier];
-        const desiredCount = Phaser.Math.Between(1, 4);
-        const desiredEscorts = Phaser.Math.Between(
-            tierCfg.minConvoyEscorts,
-            tierCfg.maxConvoyEscorts
-        );
-
-        if (
-            this.tryPlaceFixedRouteConvoy(
-                route,
-                route.lastStartX,
-                route.lastStartZ,
-                route.lastEndX,
-                route.lastEndZ,
-                desiredCount,
-                desiredEscorts,
-                minSubDist
-            )
-        ) {
-            return;
-        }
-
-        if (
-            this.tryPlaceFixedRouteConvoy(
-                route,
-                route.lastEndX,
-                route.lastEndZ,
-                route.lastStartX,
-                route.lastStartZ,
-                desiredCount,
-                desiredEscorts,
-                minSubDist
-            )
-        ) {
-            return;
-        }
-
-        route.active = false;
-        route.cooldownSec = BALANCE_CONFIG.encounters.routePendingRecheckSec;
     }
 }

@@ -18,7 +18,7 @@ import {
     SubmarineControllable
 } from '../GameTypes';
 import { Submarine3D } from '../entities/Submarine3D';
-import { BALANCE_CONFIG } from '../config/balanceConfig';
+
 import { CONTROLS_CONFIG } from '../config/controlsConfig';
 import {
     CREW_DIALOGUE_COLORS,
@@ -44,6 +44,7 @@ import { HelpButton } from '../ui/HelpButton';
 import { GunCrankControl } from '../ui/GunCrankControl';
 import { GunnerOverlay } from '../ui/GunnerOverlay';
 import { VersionBadge } from '../ui/VersionBadge';
+import { drawHydrophoneOverlay } from '../ui/HydrophoneOverlay';
 import { proceduralAudio } from '../ProceduralAudio';
 
 interface HudSceneData {
@@ -97,6 +98,8 @@ export class HudScene extends Phaser.Scene {
     private versionBadge!: VersionBadge;
     private lastETapTimeMs = -1000;
     private lastGunnerMode: Exclude<GunnerCameraMode, 'ORBIT_3P'> = 'GUNNER_88';
+    private godCrosshairGfx: Phaser.GameObjects.Graphics | null = null;
+    private godModeLabel: Phaser.GameObjects.Text | null = null;
     private flakSpaceHeld = false;
     private flakTouchHeld = false;
     private readonly emptyCatalinaStatus: CatalinaAlertStatus = {
@@ -356,7 +359,8 @@ export class HudScene extends Phaser.Scene {
         this.logbookOverlay = new LogbookOverlay(this, () => {
             this.closeLogbook();
         });
-        this.input.keyboard?.on('keydown-L', () => this.toggleLogbook());
+        const onKeydownL = () => this.toggleLogbook();
+        this.input.keyboard?.on('keydown-L', onKeydownL);
         this.gunnerOverlay = new GunnerOverlay(this, {
             onEnter: () => this.requestGunnerCameraMode('GUNNER_88'),
             onEnterFlak: () => this.requestGunnerCameraMode('GUNNER_20'),
@@ -409,6 +413,7 @@ export class HudScene extends Phaser.Scene {
         this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
             gameScene.events.off(COMBAT_MESSAGE_EVENT, onCombatMessage);
             gameScene.events.off(DEPTH_COMMAND_SYNC_EVENT, onDepthSync);
+            this.input.keyboard?.off('keydown-L', onKeydownL);
         });
 
         if (this.input.keyboard) {
@@ -433,6 +438,19 @@ export class HudScene extends Phaser.Scene {
                 SPACE: Phaser.Input.Keyboard.KeyCodes.SPACE
             }) as HudScene['keys'];
         }
+
+        this.godCrosshairGfx = this.add.graphics().setDepth(950).setVisible(false);
+        this.godModeLabel = this.add
+            .text(this.scale.width * 0.5, this.scale.height * 0.5 + 24, 'GOD MODE [G]  WASD / SHIFT / MOUSE', {
+                fontFamily: 'monospace',
+                fontSize: '11px',
+                color: '#7ef9c8',
+                backgroundColor: '#0b1822aa',
+                padding: { x: 6, y: 2 }
+            })
+            .setOrigin(0.5, 0)
+            .setDepth(950)
+            .setVisible(false);
     }
 
     public override update(_time: number, delta: number): void {
@@ -512,12 +530,24 @@ export class HudScene extends Phaser.Scene {
         this.rudderLever.updateActualRudderAngle(t.rudderAngleDeg);
         this.fireButton.updateStatus(tubes, combatStatus?.hasSolution ?? false, dt);
         const gunnerBlend = combatStatus?.gunnerBlend ?? 0;
-        const thirdPersonAlpha = 1 - gunnerBlend;
-        const thirdPersonVisible = gunnerBlend < 0.995;
-        this.throttleLever.setAlpha(thirdPersonAlpha).setVisible(thirdPersonVisible);
-        this.depthLever.setAlpha(thirdPersonAlpha).setVisible(thirdPersonVisible);
-        this.rudderLever.setAlpha(thirdPersonAlpha).setVisible(thirdPersonVisible);
-        this.fireButton.setAlpha(thirdPersonAlpha).setVisible(thirdPersonVisible);
+        const thirdPersonVisible = cameraMode === 'ORBIT_3P' && gunnerBlend <= 0.08;
+        const thirdPersonAlpha = thirdPersonVisible ? 1 - gunnerBlend : 0;
+        this.throttleLever
+            .setAlpha(thirdPersonAlpha)
+            .setVisible(thirdPersonVisible)
+            .setActive(thirdPersonVisible);
+        this.depthLever
+            .setAlpha(thirdPersonAlpha)
+            .setVisible(thirdPersonVisible)
+            .setActive(thirdPersonVisible);
+        this.rudderLever
+            .setAlpha(thirdPersonAlpha)
+            .setVisible(thirdPersonVisible)
+            .setActive(thirdPersonVisible);
+        this.fireButton
+            .setAlpha(thirdPersonAlpha)
+            .setVisible(thirdPersonVisible)
+            .setActive(thirdPersonVisible);
         this.gunnerOverlay.update(
             cameraMode,
             gunnerBlend,
@@ -569,6 +599,9 @@ export class HudScene extends Phaser.Scene {
         );
 
         if (t.damage.isSinkingByFlooding && !this.gameOverShown) {
+            if (cameraMode !== 'ORBIT_3P') {
+                this.requestGunnerCameraMode('ORBIT_3P', true);
+            }
             this.gameOverShown = true;
             this.gameOverOverlay.show(
                 combatStatus?.shipsSunk ?? 0,
@@ -729,10 +762,11 @@ export class HudScene extends Phaser.Scene {
 
         for (let idx = 0; idx < sightings.length && idx < this.lookoutLabels.length; idx++) {
             const s = sightings[idx];
-            const isThreat = s.kind === 'corvette';
-            const mainCol = isThreat ? 0xff6e5e : 0xffd76e;
-            const accentCol = isThreat ? 0xffb3a8 : 0xfff3c4;
-            const textHex = isThreat ? '#ff988c' : '#ffe48a';
+            const identified = s.identified !== false;
+            const isThreat = identified && s.kind === 'corvette';
+            const mainCol = !identified ? 0xa8becf : isThreat ? 0xff6e5e : 0xffd76e;
+            const accentCol = !identified ? 0xd2e1ec : isThreat ? 0xffb3a8 : 0xfff3c4;
+            const textHex = !identified ? '#b8ccd9' : isThreat ? '#ff988c' : '#ffe48a';
 
             const phaseOffset = idx * 1.1;
             const fadeWave = 0.5 - 0.5 * Math.cos(this.uiPulseTime * 3.4 + phaseOffset);
@@ -742,7 +776,11 @@ export class HudScene extends Phaser.Scene {
             const ringCycle = (this.uiPulseTime * 0.6 + idx * 0.35) % 1;
             const ringAlpha = (1 - ringCycle) * (isRecent ? 0.58 : 0.34);
 
-            const shortTitle = isThreat ? `CORVETA ${s.cardinalPhrase}` : s.cardinalPhrase;
+            const shortTitle = !identified
+                ? `SMOKE ${s.cardinalPhrase}`
+                : isThreat
+                  ? `CORVETA ${s.cardinalPhrase}`
+                  : s.cardinalPhrase;
 
             if (s.onScreen) {
                 const cx = s.screenX;
@@ -770,7 +808,12 @@ export class HudScene extends Phaser.Scene {
                 g.lineTo(cx + bHalf, cy + bHalf - arm);
                 g.strokePath();
 
-                this.drawVectorVesselGlyph(g, cx, cy - bHalf - 8, isThreat, mainCol, accentCol, alpha);
+                if (identified) {
+                    this.drawVectorVesselGlyph(g, cx, cy - bHalf - 8, isThreat, mainCol, accentCol, alpha);
+                } else {
+                    g.lineStyle(1.3, mainCol, alpha);
+                    g.strokeCircle(cx, cy - bHalf - 8, 2.5);
+                }
 
                 if (isRecent) {
                     const lbl = this.lookoutLabels[idx];
@@ -794,7 +837,12 @@ export class HudScene extends Phaser.Scene {
                 g.lineStyle(1.6, mainCol, alpha);
                 g.strokeCircle(ex, ey, 14);
 
-                this.drawVectorVesselGlyph(g, ex, ey + 2, isThreat, mainCol, accentCol, alpha);
+                if (identified) {
+                    this.drawVectorVesselGlyph(g, ex, ey + 2, isThreat, mainCol, accentCol, alpha);
+                } else {
+                    g.lineStyle(1.3, mainCol, alpha);
+                    g.strokeCircle(ex, ey + 2, 2.5);
+                }
 
                 const cosA = Math.cos(ang);
                 const sinA = Math.sin(ang);
@@ -982,97 +1030,7 @@ export class HudScene extends Phaser.Scene {
     }
 
     private drawHydrophoneRing(hydro: HydrophoneOverlayData): void {
-        const pts = hydro.ringPoints;
-        if (pts.length < 12 || !hydro.subCenter.visible) {
-            return;
-        }
-
-        const g = this.tacticalWorldGraphic;
-        const n = pts.length;
-
-        for (let i = 0; i < n; i++) {
-            const p0 = pts[i];
-            const p1 = pts[(i + 1) % n];
-            if (!p0.visible || !p1.visible) continue;
-
-            const inBlindZone =
-                p0.relDeg >= BALANCE_CONFIG.sensors.hydrophoneBlindZoneStartDeg &&
-                p0.relDeg < BALANCE_CONFIG.sensors.hydrophoneBlindZoneEndDeg;
-            if (inBlindZone) {
-                if (i % 2 === 0) {
-                    g.lineStyle(1.6, 0x556877, 0.42);
-                    g.lineBetween(p0.x, p0.y, p1.x, p1.y);
-                }
-            } else {
-                g.lineStyle(1.4, 0x3da8c4, 0.42);
-                g.lineBetween(p0.x, p0.y, p1.x, p1.y);
-            }
-        }
-
-        const cx = hydro.subCenter.x;
-        const cy = hydro.subCenter.y;
-        const bowPt = pts[0];
-        if (bowPt?.visible) {
-            g.lineStyle(1.8, 0x7bf2fa, 0.75);
-            const dx = bowPt.x - cx;
-            const dy = bowPt.y - cy;
-            g.lineBetween(
-                bowPt.x - dx * 0.12,
-                bowPt.y - dy * 0.12,
-                bowPt.x + dx * 0.14,
-                bowPt.y + dy * 0.14
-            );
-        }
-
-        for (let edgeIndex = 0; edgeIndex < 2; edgeIndex++) {
-            const blindEdge =
-                edgeIndex === 0
-                    ? BALANCE_CONFIG.sensors.hydrophoneBlindZoneStartDeg
-                    : BALANCE_CONFIG.sensors.hydrophoneBlindZoneEndDeg;
-            const idx = Math.round(blindEdge / 5) % n;
-            const bp = pts[idx];
-            if (bp?.visible) {
-                g.lineStyle(1.3, 0x7b90a1, 0.5);
-                g.lineBetween(
-                    Phaser.Math.Linear(cx, bp.x, 0.78),
-                    Phaser.Math.Linear(cy, bp.y, 0.78),
-                    Phaser.Math.Linear(cx, bp.x, 1.07),
-                    Phaser.Math.Linear(cy, bp.y, 1.07)
-                );
-            }
-        }
-
-        const pulse = 0.5 + 0.5 * Math.sin(this.uiPulseTime * 5.2);
-        for (const contact of hydro.contacts) {
-            const halfW = contact.arcWidthDeg * 0.5;
-            const color = contact.kind === 'corvette' ? 0xff3d3d : 0xffe066;
-            const coreColor = contact.kind === 'corvette' ? 0xff9e9e : 0xfff8d6;
-
-            for (let i = 0; i < n; i++) {
-                const p0 = pts[i];
-                const p1 = pts[(i + 1) % n];
-                if (!p0.visible || !p1.visible) continue;
-                if (
-                    p0.relDeg >= BALANCE_CONFIG.sensors.hydrophoneBlindZoneStartDeg &&
-                    p0.relDeg < BALANCE_CONFIG.sensors.hydrophoneBlindZoneEndDeg
-                ) continue;
-
-                const segMidDeg = p0.relDeg + 2.5;
-                const angDist = Math.abs(
-                    Phaser.Math.Angle.WrapDegrees(segMidDeg - contact.relBearingDeg)
-                );
-                if (angDist <= halfW) {
-                    const falloff = 1 - Math.pow(angDist / Math.max(4, halfW), 1.8) * 0.55;
-                    const alpha = (0.55 + pulse * 0.28) * falloff * contact.signalStrength;
-
-                    g.lineStyle(6.5, color, alpha * 0.3);
-                    g.lineBetween(p0.x, p0.y, p1.x, p1.y);
-
-                    g.lineStyle(3.2, angDist < 5 ? coreColor : color, alpha);
-                    g.lineBetween(p0.x, p0.y, p1.x, p1.y);
-                }
-            }
-        }
+        drawHydrophoneOverlay(this.tacticalWorldGraphic, hydro, this.uiPulseTime);
     }
 
     private drawLorientResupplyBar(screenW: number, progress: number): void {
@@ -1135,6 +1093,7 @@ export class HudScene extends Phaser.Scene {
     }
 
     private toggleLogbook(): void {
+        if (this.menuOpen || this.gameOverShown) return;
         if (this.logbookOpen) {
             this.closeLogbook();
             return;
@@ -1226,6 +1185,27 @@ export class HudScene extends Phaser.Scene {
     }
 
     private handleKeyboardToControls(dt: number): void {
+        const godMode =
+            (this.scene.get('Game') as { isGodMode?: () => boolean } | null)?.isGodMode?.() ??
+            false;
+        if (this.godCrosshairGfx && this.godModeLabel) {
+            this.godCrosshairGfx.setVisible(godMode);
+            this.godModeLabel.setVisible(godMode);
+            if (godMode) {
+                const cx = this.scale.width * 0.5;
+                const cy = this.scale.height * 0.5;
+                this.godCrosshairGfx.clear();
+                this.godCrosshairGfx.lineStyle(1.5, 0x7ef9c8, 0.9);
+                this.godCrosshairGfx.lineBetween(cx - 12, cy, cx - 4, cy);
+                this.godCrosshairGfx.lineBetween(cx + 4, cy, cx + 12, cy);
+                this.godCrosshairGfx.lineBetween(cx, cy - 12, cx, cy - 4);
+                this.godCrosshairGfx.lineBetween(cx, cy + 4, cx, cy + 12);
+                this.godCrosshairGfx.strokeCircle(cx, cy, 3);
+                this.godModeLabel.setPosition(cx, cy + 20);
+                return;
+            }
+        }
+
         const keyUp = this.cursors?.up ? Phaser.Input.Keyboard.JustDown(this.cursors.up) : false;
         const keyDown = this.cursors?.down ? Phaser.Input.Keyboard.JustDown(this.cursors.down) : false;
         const keyW = this.keys?.W ? Phaser.Input.Keyboard.JustDown(this.keys.W) : false;

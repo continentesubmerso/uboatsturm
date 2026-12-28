@@ -1,3 +1,44 @@
+import { ATLANTIC_GEO } from '../entities/AtlanticGeography';
+import { MULTIPLAYER_SPAWN_SLOTS } from '../net/MultiplayerRules';
+import {
+    CATALINA_BOMB_OVERFLIGHT_RANGE_M,
+    CATALINA_HITS_TO_SHOOT_DOWN,
+    CATALINA_INITIAL_SPAWN_DELAY_SEC,
+    CATALINA_RESPAWN_MAX_SEC,
+    CATALINA_RESPAWN_MIN_SEC,
+    CATALINA_STRAFE_END_DIST_M,
+    CATALINA_STRAFE_START_DIST_M,
+    CATALINA_UNLOCK_MERCHANTS_SUNK,
+    CORVETTE_ACCURACY_CLOSE_HIT_CHANCE,
+    CORVETTE_ACCURACY_CLOSE_RANGE_M,
+    CORVETTE_ACCURACY_FAR_HIT_CHANCE,
+    CORVETTE_GUN_ENGAGE_RANGE_M,
+    CORVETTE_HIT_SCATTER_M,
+    CORVETTE_MISS_MAX_OFFSET_M,
+    CORVETTE_MISS_MIN_OFFSET_M,
+    CORVETTE_PURSUIT_STANDOFF_M,
+    CORVETTE_PURSUIT_TURN_RATE_RAD,
+    CORVETTE_SALVO_COOLDOWN_MAX_SEC,
+    CORVETTE_SALVO_COOLDOWN_MIN_SEC,
+    FF_FLAK20_CREW_CASUALTY_CHANCE,
+    FF_FLAK20_FLOOD_PCT,
+    FF_GUN88_CREW_CASUALTY_CHANCE,
+    FF_GUN88_FLOOD_PCT,
+    FF_HIT_TOLERANCE_EXTRA_M,
+    FF_HUNTED_THRESHOLD,
+    FF_PENALTY_GRT_PER_HIT,
+    FF_REHABILITATED_POINTS,
+    FF_RENEGADE_THRESHOLD,
+    FF_RESET_INTERVAL_SEC,
+    FF_TORPEDO_FLOOD_PCT,
+    FF_TORPEDO_SUBSYSTEM_HITS,
+    INITIAL_ENCOUNTER_DIST_M,
+    MAX_CATALINAS,
+    MAX_CORVETTES,
+    MAX_FREIGHTERS,
+    MIN_ENCOUNTER_SPAWN_DIST_M
+} from '../net/sharedConstants';
+
 interface BalanceConfiguration {
     /** Movement limits, dive rates and fixed weapon tuning. */
     submarine: {
@@ -53,6 +94,9 @@ interface BalanceConfiguration {
     /** Tactical display range, TDC lock time and hydrophone blind sector. */
     sensors: {
         compassVesselDistanceM: number;
+        visualHorizonMaxDistM: number;
+        visualIdentifyDistM: number;
+        visualHysteresisM: number;
         periscopeTdcLockSec: number;
         hydrophoneBlindZoneStartDeg: number;
         hydrophoneBlindZoneEndDeg: number;
@@ -135,12 +179,31 @@ interface BalanceConfiguration {
         maxSurfaceSpawnDistanceM: number;
         surfaceDespawnDistanceM: number;
         catalinaUnlockMerchantsSunk: number;
+        catalinaInitialSpawnDelaySec: number;
         catalinaReattackDelaySec: number;
         catalinaOutboundStraightDistM: number;
         catalinaReengageTurnRateRadSec: number;
         catalinaReengageAlignTolDeg: number;
         catalinaShotDownMinSec: number;
         catalinaShotDownMaxSec: number;
+        corvette: {
+            gunEngageRangeM: number;
+            accuracyCloseRangeM: number;
+            accuracyCloseHitChance: number;
+            accuracyFarHitChance: number;
+            hitScatterM: number;
+            missMinOffsetM: number;
+            missMaxOffsetM: number;
+            pursuitStandoffM: number;
+            pursuitTurnRateRad: number;
+            salvoCooldownMinSec: number;
+            salvoCooldownMaxSec: number;
+        };
+        catalina: {
+            strafeStartDistM: number;
+            strafeEndDistM: number;
+            bombOverflightRangeM: number;
+        };
     };
     /** Multiplayer coop settings and safe Lorient spawn slots (slots 0..4). */
     multiplayer: {
@@ -150,7 +213,7 @@ interface BalanceConfiguration {
         spawnSlots: ReadonlyArray<{ x: number; z: number; headingDeg: number }>;
         friendlyFire: {
             penaltyGrtPerHit: number;
-            decayIntervalSec: number;
+            resetIntervalSec: number;
             renegadeThreshold: number;
             huntedThreshold: number;
             rehabilitatedPoints: number;
@@ -207,7 +270,7 @@ export const BALANCE_CONFIG = {
             gravityMps2: 18,
             maxRangeM: 2000,
             hitsToSuppress: 4,
-            hitsToShootDown: 12,
+            hitsToShootDown: CATALINA_HITS_TO_SHOOT_DOWN,
             towerBlockAzimuthDeg: 22,
             towerBlockMaxElevDeg: 18
         }
@@ -219,14 +282,17 @@ export const BALANCE_CONFIG = {
         }
     },
     sensors: {
-        compassVesselDistanceM: 900,
+        compassVesselDistanceM: 950,
+        visualHorizonMaxDistM: 1200,
+        visualIdentifyDistM: 950,
+        visualHysteresisM: 50,
         periscopeTdcLockSec: 2.4,
         hydrophoneBlindZoneStartDeg: 160,
         hydrophoneBlindZoneEndDeg: 200
     },
     lorient: {
-        safeZoneRadiusM: 600,
-        dockRingRadiusM: 88,
+        safeZoneRadiusM: ATLANTIC_GEO.LORIENT_SAFE_RADIUS_M,
+        dockRingRadiusM: ATLANTIC_GEO.LORIENT_DOCK_RADIUS_M,
         resupplyDurationSec: 3.5
     },
     damage: {
@@ -252,7 +318,7 @@ export const BALANCE_CONFIG = {
         ballastCriticalRetractMult: 1.75,
         hydrophoneDamagedBlindStartDeg: 115,
         hydrophoneDamagedBlindEndDeg: 245,
-        periscopeDamagedRangeM: 750,
+        periscopeDamagedRangeM: 550,
         periscopeDamagedTdcLockSec: 4.8,
         weaponDamagedSlewFactor: 0.6,
         containmentRepairMinSec: 12,
@@ -277,13 +343,13 @@ export const BALANCE_CONFIG = {
         ]
     },
     encounters: {
-        lorientSpawnX: 920,
-        lorientSpawnZ: 450,
+        lorientSpawnX: MULTIPLAYER_SPAWN_SLOTS[0].x,
+        lorientSpawnZ: MULTIPLAYER_SPAWN_SLOTS[0].z,
         lorientSpawnHeadingDeg: 270,
-        initialEncounterDistM: 1000,
-        maxFreighters: 8,
-        maxCorvettes: 4,
-        maxCatalinas: 3,
+        initialEncounterDistM: INITIAL_ENCOUNTER_DIST_M,
+        maxFreighters: MAX_FREIGHTERS,
+        maxCorvettes: MAX_CORVETTES,
+        maxCatalinas: MAX_CATALINAS,
         catalinaStaggerSec: 7.5,
         escalation: [
             {
@@ -292,7 +358,7 @@ export const BALANCE_CONFIG = {
                 minConvoyEscorts: 0,
                 maxConvoyEscorts: 1,
                 corvetteReloadMult: 1.0,
-                corvetteChaseRangeM: 440
+                corvetteChaseRangeM: 550
             },
             {
                 maxCorvettes: 3,
@@ -300,7 +366,7 @@ export const BALANCE_CONFIG = {
                 minConvoyEscorts: 1,
                 maxConvoyEscorts: 1,
                 corvetteReloadMult: 0.92,
-                corvetteChaseRangeM: 490
+                corvetteChaseRangeM: 610
             },
             {
                 maxCorvettes: 4,
@@ -308,7 +374,7 @@ export const BALANCE_CONFIG = {
                 minConvoyEscorts: 1,
                 maxConvoyEscorts: 2,
                 corvetteReloadMult: 0.84,
-                corvetteChaseRangeM: 540
+                corvetteChaseRangeM: 680
             },
             {
                 maxCorvettes: 4,
@@ -316,7 +382,7 @@ export const BALANCE_CONFIG = {
                 minConvoyEscorts: 1,
                 maxConvoyEscorts: 2,
                 corvetteReloadMult: 0.74,
-                corvetteChaseRangeM: 600
+                corvetteChaseRangeM: 750
             }
         ],
         convoyLongitudinalSpacingMult: 3.1,
@@ -326,42 +392,55 @@ export const BALANCE_CONFIG = {
         routeRespawnCooldownSec: 8.0,
         routePendingRecheckSec: 2.5,
         convoyRespawnMinDistM: 2200,
-        minSurfaceSpawnDistanceM: 2200,
-        maxSurfaceSpawnDistanceM: 2650,
+        minSurfaceSpawnDistanceM: MIN_ENCOUNTER_SPAWN_DIST_M,
+        maxSurfaceSpawnDistanceM: 2450,
         surfaceDespawnDistanceM: 2850,
-        catalinaUnlockMerchantsSunk: 3,
+        catalinaUnlockMerchantsSunk: CATALINA_UNLOCK_MERCHANTS_SUNK,
+        catalinaInitialSpawnDelaySec: CATALINA_INITIAL_SPAWN_DELAY_SEC,
         catalinaReattackDelaySec: 15.0,
         catalinaOutboundStraightDistM: 600,
         catalinaReengageTurnRateRadSec: 0.34,
         catalinaReengageAlignTolDeg: 5,
-        catalinaShotDownMinSec: 300,
-        catalinaShotDownMaxSec: 540
+        catalinaShotDownMinSec: CATALINA_RESPAWN_MIN_SEC,
+        catalinaShotDownMaxSec: CATALINA_RESPAWN_MAX_SEC,
+        corvette: {
+            gunEngageRangeM: CORVETTE_GUN_ENGAGE_RANGE_M,
+            accuracyCloseRangeM: CORVETTE_ACCURACY_CLOSE_RANGE_M,
+            accuracyCloseHitChance: CORVETTE_ACCURACY_CLOSE_HIT_CHANCE,
+            accuracyFarHitChance: CORVETTE_ACCURACY_FAR_HIT_CHANCE,
+            hitScatterM: CORVETTE_HIT_SCATTER_M,
+            missMinOffsetM: CORVETTE_MISS_MIN_OFFSET_M,
+            missMaxOffsetM: CORVETTE_MISS_MAX_OFFSET_M,
+            pursuitStandoffM: CORVETTE_PURSUIT_STANDOFF_M,
+            pursuitTurnRateRad: CORVETTE_PURSUIT_TURN_RATE_RAD,
+            salvoCooldownMinSec: CORVETTE_SALVO_COOLDOWN_MIN_SEC,
+            salvoCooldownMaxSec: CORVETTE_SALVO_COOLDOWN_MAX_SEC
+        },
+        catalina: {
+            strafeStartDistM: CATALINA_STRAFE_START_DIST_M,
+            strafeEndDistM: CATALINA_STRAFE_END_DIST_M,
+            bombOverflightRangeM: CATALINA_BOMB_OVERFLIGHT_RANGE_M
+        }
     },
     multiplayer: {
         maxPlayers: 5,
         spawnProtectionSec: 10,
         spawnClearanceRadiusM: 60,
-        spawnSlots: [
-            { x: 1000, z: 450, headingDeg: 270 },
-            { x: 1040, z: 370, headingDeg: 270 },
-            { x: 1040, z: 530, headingDeg: 270 },
-            { x: 1080, z: 290, headingDeg: 270 },
-            { x: 1080, z: 610, headingDeg: 270 }
-        ],
+        spawnSlots: MULTIPLAYER_SPAWN_SLOTS,
         friendlyFire: {
-            penaltyGrtPerHit: 500,
-            decayIntervalSec: 120,
-            renegadeThreshold: 6,
-            huntedThreshold: 10,
-            rehabilitatedPoints: 3,
-            hitToleranceExtraM: 4,
+            penaltyGrtPerHit: FF_PENALTY_GRT_PER_HIT,
+            resetIntervalSec: FF_RESET_INTERVAL_SEC,
+            renegadeThreshold: FF_RENEGADE_THRESHOLD,
+            huntedThreshold: FF_HUNTED_THRESHOLD,
+            rehabilitatedPoints: FF_REHABILITATED_POINTS,
+            hitToleranceExtraM: FF_HIT_TOLERANCE_EXTRA_M,
             weaponDamage: {
-                torpedoFloodPct: 75,
-                torpedoSubsystemHits: 2,
-                gun88FloodPct: 22,
-                gun88CrewCasualtyChance: 0.42,
-                flak20FloodPct: 2,
-                flak20CrewCasualtyChance: 0.55
+                torpedoFloodPct: FF_TORPEDO_FLOOD_PCT,
+                torpedoSubsystemHits: FF_TORPEDO_SUBSYSTEM_HITS,
+                gun88FloodPct: FF_GUN88_FLOOD_PCT,
+                gun88CrewCasualtyChance: FF_GUN88_CREW_CASUALTY_CHANCE,
+                flak20FloodPct: FF_FLAK20_FLOOD_PCT,
+                flak20CrewCasualtyChance: FF_FLAK20_CREW_CASUALTY_CHANCE
             }
         }
     }

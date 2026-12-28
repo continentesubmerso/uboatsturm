@@ -4,12 +4,17 @@ import { angleWrap, clamp, linear, shortestAngleBetween } from '../core/MathUtil
 import { Effects3D } from '../engine3d/Effects3D';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
 import {
+    FREIGHTER_MAX_HP,
+    TORPEDO_DAMAGE,
+    SHELL_88_DAMAGE
+} from '../net/sharedConstants';
+import {
     buildBox,
     buildConvexExtrudeY,
     buildCylinderY,
     buildEllipticalHullZ
 } from '../engine3d/Geometry3D';
-import type { ShipState } from '../GameTypes';
+import { TargetVisibilityState, type ShipState } from '../GameTypes';
 
 const rnd = Phaser.Math.FloatBetween;
 
@@ -61,9 +66,9 @@ export class TargetShip3D {
     private static readonly SCALE_Y = ENTITY_SCALE_CONFIG.merchant.y;
     private static readonly SCALE_Z = ENTITY_SCALE_CONFIG.merchant.z;
     /** 6 pontos de casco: 1 torpedo causa 3 de dano (2 torpedos afundam); 1 tiro 88mm causa 1 de dano */
-    public static readonly MAX_HP = 6;
-    public static readonly TORPEDO_DAMAGE = 3;
-    public static readonly SHELL_88_DAMAGE = 1;
+    public static readonly MAX_HP = FREIGHTER_MAX_HP;
+    public static readonly TORPEDO_DAMAGE = TORPEDO_DAMAGE;
+    public static readonly SHELL_88_DAMAGE = SHELL_88_DAMAGE;
 
     private static readonly RAW_HALF_LENGTH = 43;
     private static readonly RAW_HALF_BEAM = 7.4;
@@ -101,6 +106,7 @@ export class TargetShip3D {
     private funnelMesh!: Node3D;
 
     private hiddenByDeepFog = false;
+    private visibilityTier: TargetVisibilityState = TargetVisibilityState.IDENTIFIED;
 
     // Navegação por rota linear (comboios Norte–Sul / travessias Leste–Oeste) ou circuito
     private navMode: 'linear' | 'orbit' = 'linear';
@@ -154,7 +160,7 @@ export class TargetShip3D {
             TargetShip3D.SCALE_Y,
             TargetShip3D.SCALE_Z
         );
-        this.rootNode.maxDrawDist = 2200;
+        this.rootNode.maxDrawDist = 1250;
         this.rootNode.cullRadius = Math.ceil(
             28 *
                 (Math.max(TargetShip3D.SCALE_X, TargetShip3D.SCALE_Y, TargetShip3D.SCALE_Z) /
@@ -185,6 +191,7 @@ export class TargetShip3D {
 
     public deactivate(): void {
         this.state = 'sunk';
+        this.fires.length = 0;
         this.rootNode.visible = false;
     }
 
@@ -305,15 +312,16 @@ export class TargetShip3D {
             this.sinkElapsed = 0;
             this.y = 0;
             this.listRad = 0;
+            this.targetListRad = 0;
             this.pitchRad = 0;
+            this.targetPitchRad = 0;
             this.fires.length = 0;
             this.x = x;
             this.z = z;
             this.headingRad = headingRad;
             this.replicaVx = 0;
             this.replicaVz = 0;
-            this.rootNode.setPosition(x, 0, z);
-            this.rootNode.rotationY = -headingRad;
+            this.syncTransform();
         } else {
             const dtSnap = clamp(this.replicaSinceSnapSec, 0.08, 0.6);
             this.replicaVx = (x - this.replicaTargetX) / dtSnap;
@@ -322,7 +330,12 @@ export class TargetShip3D {
 
         if (state === 'sailing' || state === 'sunk') {
             this.fires.length = 0;
+            this.targetListRad = 0;
+            this.targetPitchRad = 0;
         } else if (state === 'damaged') {
+            const dmgRatio = 1 - hp / TargetShip3D.MAX_HP;
+            this.targetListRad = this.listSign * Phaser.Math.DegToRad(6 + dmgRatio * 10);
+            this.targetPitchRad = Phaser.Math.DegToRad(2 + dmgRatio * 4);
             const hpDropped = !shouldSnap && prevState !== 'sunk' && hp < prevHp;
             const desiredFires =
                 this.fires.length === 0
@@ -349,10 +362,14 @@ export class TargetShip3D {
         this.replicaTargetHeadingRad = headingRad;
         this.replicaSinceSnapSec = 0;
         this.replicaHasTarget = true;
-        this.rootNode.visible = !this.hiddenByDeepFog && state !== 'sunk';
+        this.rootNode.visible = this.shouldRenderMesh();
     }
 
     public updateReplicaVisuals(dt: number): void {
+        const distCam = Math.hypot(
+            this.x - this.world.cameraEye.x,
+            this.z - this.world.cameraEye.z
+        );
         if (this.state === 'sinking') {
             this.sinkElapsed += dt;
             this.sinkDepth += 2.6 * dt;
@@ -363,6 +380,12 @@ export class TargetShip3D {
                 1 - Math.exp(-0.9 * dt)
             );
             this.pitchRad = linear(this.pitchRad, 0.28, 1 - Math.exp(-0.8 * dt));
+            if (!this.hiddenByDeepFog) {
+                this.emitSinkingFx(dt);
+                if (distCam <= 2400) {
+                    this.emitDamageFires(dt, distCam);
+                }
+            }
             this.syncTransform();
             if (this.sinkDepth > 30) {
                 this.state = 'sunk';
@@ -383,27 +406,40 @@ export class TargetShip3D {
             this.headingRad +
                 shortestAngleBetween(this.headingRad, this.replicaTargetHeadingRad) * alpha
         );
-        this.rootNode.setPosition(this.x, 0, this.z);
-        this.rootNode.rotationY = -this.headingRad;
-        this.rootNode.visible = !this.hiddenByDeepFog;
-        if (!this.hiddenByDeepFog) {
-            const distCam = Math.hypot(
-                this.x - this.world.cameraEye.x,
-                this.z - this.world.cameraEye.z
-            );
+        const dmgSink =
+            this.state === 'damaged' ? (1 - this.hp / TargetShip3D.MAX_HP) * 0.95 : 0;
+        this.sinkDepth = linear(this.sinkDepth, dmgSink, 1 - Math.exp(-1.2 * dt));
+        this.y = -this.sinkDepth;
+        this.listRad = linear(this.listRad, this.targetListRad, 1 - Math.exp(-1.8 * dt));
+        this.pitchRad = linear(this.pitchRad, this.targetPitchRad, 1 - Math.exp(-1.8 * dt));
+        this.syncTransform();
+        this.rootNode.visible = this.shouldRenderMesh();
+        if (this.shouldRenderMesh()) {
             if (distCam <= 3800) {
                 this.emitSailingFx(dt, distCam);
+            }
+            if (distCam <= 2400) {
+                this.emitDamageFires(dt, distCam);
             }
         }
     }
 
+    private shouldRenderMesh(): boolean {
+        return (
+            !this.hiddenByDeepFog &&
+            this.state !== 'sunk' &&
+            this.visibilityTier !== TargetVisibilityState.HIDDEN
+        );
+    }
+
+    public setVisibilityTier(tier: TargetVisibilityState): void {
+        this.visibilityTier = tier;
+        this.rootNode.visible = this.shouldRenderMesh();
+    }
+
     public setHiddenInDeep(hidden: boolean): void {
         this.hiddenByDeepFog = hidden;
-        if (this.state === 'sunk') {
-            this.rootNode.visible = false;
-        } else {
-            this.rootNode.visible = !hidden;
-        }
+        this.rootNode.visible = this.shouldRenderMesh();
     }
 
     /** Velocidade horizontal atual no plano XZ (usada pelo cálculo de mira/lead e hidrofone). */
@@ -540,11 +576,17 @@ export class TargetShip3D {
                 tonnage: this.tonnage
             };
         }
+        const dx = wx - this.x;
+        const dz = wz - this.z;
+        const sinH = Math.sin(this.headingRad);
+        const cosH = Math.cos(this.headingRad);
+        const lx = cosH * dx + sinH * dz;
+        const lz = -sinH * dx + cosH * dz;
         return this.applyDamageAtWorld(
             wx,
             wz,
-            0,
-            0,
+            lx,
+            lz,
             weapon === 0 ? TargetShip3D.TORPEDO_DAMAGE : TargetShip3D.SHELL_88_DAMAGE,
             weapon === 0 ? 1.35 : 0.65
         );
@@ -634,7 +676,7 @@ export class TargetShip3D {
                 this.y = -this.sinkDepth;
             }
 
-            if (!this.hiddenByDeepFog && distCam <= 3800) {
+            if (this.shouldRenderMesh() && distCam <= 3800) {
                 this.emitSailingFx(dt, distCam);
             }
         } else if (this.state === 'sinking') {
@@ -662,6 +704,7 @@ export class TargetShip3D {
 
             if (this.sinkDepth > 36) {
                 this.state = 'sunk';
+                this.fires.length = 0;
                 this.rootNode.visible = false;
                 return;
             }
@@ -960,16 +1003,29 @@ export class TargetShip3D {
         ]);
     }
 
+    private readonly localWorldScratch = { x: 0, y: 0, z: 0 };
+
     private localToWorld(lx: number, ly: number, lz: number): { x: number; y: number; z: number } {
         const sx = lx * TargetShip3D.SCALE_X;
         const sy = ly * TargetShip3D.SCALE_Y;
         const sz = lz * TargetShip3D.SCALE_Z;
+
+        // Aplica adernamento (-listRad em Z) e caturro (pitchRad em X) antes do rumo (-headingRad em Y)
+        const cosL = Math.cos(-this.listRad);
+        const sinL = Math.sin(-this.listRad);
+        const rx = sx * cosL - sy * sinL;
+        const ry0 = sx * sinL + sy * cosL;
+
+        const cosP = Math.cos(this.pitchRad);
+        const sinP = Math.sin(this.pitchRad);
+        const ry = ry0 * cosP - sz * sinP;
+        const rz = ry0 * sinP + sz * cosP;
+
         const sinH = Math.sin(this.headingRad);
         const cosH = Math.cos(this.headingRad);
-        return {
-            x: this.x + cosH * sx - sinH * sz,
-            y: this.y + sy,
-            z: this.z + sinH * sx + cosH * sz
-        };
+        this.localWorldScratch.x = this.x + cosH * rx - sinH * rz;
+        this.localWorldScratch.y = this.y + ry;
+        this.localWorldScratch.z = this.z + sinH * rx + cosH * rz;
+        return this.localWorldScratch;
     }
 }

@@ -6,6 +6,11 @@ import { Submarine3D } from '../entities/Submarine3D';
 import { TargetShip3D } from '../entities/TargetShip3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import {
+    LOOKOUT_360_RANGE_M,
+    LOOKOUT_CORVETTE_RANGE_M,
+    PERISCOPE_OPTICAL_RANGE_M
+} from '../net/sharedConstants';
+import {
     CREW_DIALOGUE_COLORS,
     formatLookoutDialogue
 } from '../config/crewDialogueConfig';
@@ -17,7 +22,8 @@ import {
     HydrophoneOverlayData,
     LookoutSighting,
     LorientBaseStatus,
-    SubsystemState
+    SubsystemState,
+    TargetVisibilityState
 } from '../GameTypes';
 import type { TrackableSurfaceVessel } from './AtlanticEncounterDirector';
 
@@ -32,7 +38,7 @@ const CARDINAL_TABLE: ReadonlyArray<{ phrase: string; short: string }> = [
     { phrase: 'TO THE NORTHWEST', short: 'NORTHWEST' }
 ];
 
-export function bearingToCardinal(bearingDeg: number): {
+function bearingToCardinal(bearingDeg: number): {
     phrase: string;
     short: string;
 } {
@@ -62,10 +68,10 @@ export function computeTrueBearingDeg(
  */
 export class TacticalSensorsSystem {
     /** Alcance de observação em 360° do vigia na ponte calibrado com o horizonte do Atlântico */
-    public static readonly LOOKOUT_360_RANGE_M = 2000;
-    public static readonly LOOKOUT_CORVETTE_RANGE_M = 1000;
+    public static readonly LOOKOUT_360_RANGE_M = LOOKOUT_360_RANGE_M;
+    public static readonly LOOKOUT_CORVETTE_RANGE_M = LOOKOUT_CORVETTE_RANGE_M;
     /** Alcance óptico máximo do periscópio em 15m */
-    public static readonly PERISCOPE_OPTICAL_RANGE_M = 1500;
+    public static readonly PERISCOPE_OPTICAL_RANGE_M = PERISCOPE_OPTICAL_RANGE_M;
     private static readonly HYDRO_RING_STEP_DEG = 5;
     private static readonly HYDRO_RING_COUNT = 360 / TacticalSensorsSystem.HYDRO_RING_STEP_DEG;
 
@@ -74,8 +80,10 @@ export class TacticalSensorsSystem {
     private targetSpotted = false;
     private lookoutReadyTimer = 0.55;
     private readonly freighterAnnounced: boolean[] = [];
+    private readonly freighterVisState: TargetVisibilityState[] = [];
     private readonly freighterSpottedAge: number[] = [];
     private readonly corvetteAnnounced: boolean[] = [];
+    private readonly corvetteVisState: TargetVisibilityState[] = [];
     private readonly corvetteSpottedAge: number[] = [];
 
     // Pools e buffers pré-alocados (Zero-GC por frame)
@@ -105,10 +113,12 @@ export class TacticalSensorsSystem {
 
         for (let i = 0; i < maxFreighters; i++) {
             this.freighterAnnounced.push(false);
+            this.freighterVisState.push(TargetVisibilityState.HIDDEN);
             this.freighterSpottedAge.push(0);
         }
         for (let i = 0; i < maxCorvettes; i++) {
             this.corvetteAnnounced.push(false);
+            this.corvetteVisState.push(TargetVisibilityState.HIDDEN);
             this.corvetteSpottedAge.push(0);
         }
 
@@ -127,7 +137,8 @@ export class TacticalSensorsSystem {
                 onScreen: false,
                 dirX: 0,
                 dirY: 1,
-                sinceSpottedSec: 0
+                sinceSpottedSec: 0,
+                identified: false
             });
             this.hydroContactsPool.push({
                 id: '',
@@ -186,6 +197,7 @@ export class TacticalSensorsSystem {
     public resetFreighterSpot(index: number): void {
         if (index >= 0 && index < this.freighterAnnounced.length) {
             this.freighterAnnounced[index] = false;
+            this.freighterVisState[index] = TargetVisibilityState.HIDDEN;
             this.freighterSpottedAge[index] = 0;
         }
     }
@@ -193,8 +205,44 @@ export class TacticalSensorsSystem {
     public resetCorvetteSpot(index: number): void {
         if (index >= 0 && index < this.corvetteAnnounced.length) {
             this.corvetteAnnounced[index] = false;
+            this.corvetteVisState[index] = TargetVisibilityState.HIDDEN;
             this.corvetteSpottedAge[index] = 0;
         }
+    }
+
+    private computeNextVisibilityState(
+        prev: TargetVisibilityState,
+        dist: number,
+        identifyMax: number,
+        horizonMax: number,
+        hysteresis: number
+    ): TargetVisibilityState {
+        if (horizonMax <= 0) return TargetVisibilityState.HIDDEN;
+        if (prev === TargetVisibilityState.IDENTIFIED) {
+            if (identifyMax > 0 && dist <= identifyMax + hysteresis) {
+                return TargetVisibilityState.IDENTIFIED;
+            }
+            if (dist <= horizonMax + hysteresis) {
+                return TargetVisibilityState.SILHOUETTE_SMOKE;
+            }
+            return TargetVisibilityState.HIDDEN;
+        }
+        if (prev === TargetVisibilityState.SILHOUETTE_SMOKE) {
+            if (identifyMax > 0 && dist <= identifyMax) {
+                return TargetVisibilityState.IDENTIFIED;
+            }
+            if (dist <= horizonMax + hysteresis) {
+                return TargetVisibilityState.SILHOUETTE_SMOKE;
+            }
+            return TargetVisibilityState.HIDDEN;
+        }
+        if (identifyMax > 0 && dist <= identifyMax) {
+            return TargetVisibilityState.IDENTIFIED;
+        }
+        if (dist <= horizonMax) {
+            return TargetVisibilityState.SILHOUETTE_SMOKE;
+        }
+        return TargetVisibilityState.HIDDEN;
     }
 
     public updateLookout360AndAlerts(
@@ -214,8 +262,28 @@ export class TacticalSensorsSystem {
 
         const dmg = submarine.getDamageReport();
         const lookoutRangeMult = submarine.getLookoutRangeMultiplier();
-        const maxSightRange =
-            TacticalSensorsSystem.LOOKOUT_360_RANGE_M * lookoutRangeMult;
+        const sensorsCfg = BALANCE_CONFIG.sensors;
+        const hysteresis = sensorsCfg.visualHysteresisM;
+        const horizonMax =
+            depthState === 'DEEP'
+                ? 0
+                : depthState === 'SURFACE'
+                  ? sensorsCfg.visualHorizonMaxDistM
+                  : dmg.periscope === SubsystemState.CRITICAL
+                    ? 0
+                    : dmg.periscope === SubsystemState.DAMAGED
+                      ? BALANCE_CONFIG.damage.periscopeDamagedRangeM + 200
+                      : sensorsCfg.visualHorizonMaxDistM;
+        const identifyMax =
+            depthState === 'DEEP'
+                ? 0
+                : depthState === 'SURFACE'
+                  ? sensorsCfg.visualIdentifyDistM * lookoutRangeMult
+                  : dmg.periscope === SubsystemState.CRITICAL
+                    ? 0
+                    : dmg.periscope === SubsystemState.DAMAGED
+                      ? BALANCE_CONFIG.damage.periscopeDamagedRangeM
+                      : sensorsCfg.visualIdentifyDistM;
         const oilMult =
             depthState === 'SURFACE' && dmg.hasFuelLeak
                 ? BALANCE_CONFIG.damage.oilSlickAiDetectMult
@@ -233,6 +301,8 @@ export class TacticalSensorsSystem {
             const f = freighters[i];
             if (!f.isAlive) {
                 this.freighterAnnounced[i] = false;
+                this.freighterVisState[i] = TargetVisibilityState.HIDDEN;
+                f.setVisibilityTier(TargetVisibilityState.HIDDEN);
                 continue;
             }
             const dist = Math.hypot(f.x - submarine.x, f.z - submarine.z);
@@ -241,10 +311,25 @@ export class TacticalSensorsSystem {
                 f.alerted = true;
             }
 
-            if (depthState === 'SURFACE') {
-                const spotted = lookoutRangeMult > 0 && dist <= maxSightRange;
-                if (spotted) {
-                    anyTargetSpotted = true;
+            let nextState = this.computeNextVisibilityState(
+                this.freighterVisState[i],
+                dist,
+                identifyMax,
+                horizonMax,
+                hysteresis
+            );
+            if (depthState === 'PERISCOPE' && f === trackedVessel && tdcLocked) {
+                nextState = TargetVisibilityState.IDENTIFIED;
+            }
+            this.freighterVisState[i] = nextState;
+            f.setVisibilityTier(nextState);
+
+            if (nextState === TargetVisibilityState.IDENTIFIED) {
+                anyTargetSpotted = true;
+            }
+
+            if (depthState === 'SURFACE' && lookoutRangeMult > 0) {
+                if (nextState === TargetVisibilityState.IDENTIFIED) {
                     this.freighterSpottedAge[i] += dt;
                     if (!this.freighterAnnounced[i] && this.lookoutReadyTimer <= 0) {
                         this.freighterAnnounced[i] = true;
@@ -261,19 +346,6 @@ export class TacticalSensorsSystem {
                     }
                 } else {
                     this.freighterAnnounced[i] = false;
-                }
-            } else if (depthState === 'PERISCOPE') {
-                const periRange =
-                    dmg.periscope === SubsystemState.CRITICAL
-                        ? 0
-                        : dmg.periscope === SubsystemState.DAMAGED
-                          ? BALANCE_CONFIG.damage.periscopeDamagedRangeM
-                          : TacticalSensorsSystem.PERISCOPE_OPTICAL_RANGE_M;
-                if (
-                    (periRange > 0 && dist <= periRange) ||
-                    (f === trackedVessel && tdcLocked)
-                ) {
-                    anyTargetSpotted = true;
                 }
             } else {
                 this.freighterAnnounced[i] = false;
@@ -297,22 +369,34 @@ export class TacticalSensorsSystem {
             const cv = corvettes[i];
             if (!cv.isAlive) {
                 this.corvetteAnnounced[i] = false;
+                this.corvetteVisState[i] = TargetVisibilityState.HIDDEN;
+                cv.setVisibilityTier(TargetVisibilityState.HIDDEN);
                 continue;
             }
 
             const dist = Math.hypot(cv.x - submarine.x, cv.z - submarine.z);
 
-            if (depthState === 'SURFACE') {
-                const corvetteSightRange =
-                    TacticalSensorsSystem.LOOKOUT_CORVETTE_RANGE_M * lookoutRangeMult;
-                if (lookoutRangeMult > 0 && dist <= corvetteSightRange) {
-                    anyTargetSpotted = true;
+            let nextState = this.computeNextVisibilityState(
+                this.corvetteVisState[i],
+                dist,
+                identifyMax,
+                horizonMax,
+                hysteresis
+            );
+            if (depthState === 'PERISCOPE' && cv === trackedVessel && tdcLocked) {
+                nextState = TargetVisibilityState.IDENTIFIED;
+            }
+            this.corvetteVisState[i] = nextState;
+            cv.setVisibilityTier(nextState);
+
+            if (nextState === TargetVisibilityState.IDENTIFIED) {
+                anyTargetSpotted = true;
+            }
+
+            if (depthState === 'SURFACE' && lookoutRangeMult > 0) {
+                if (nextState === TargetVisibilityState.IDENTIFIED) {
                     this.corvetteSpottedAge[i] += dt;
-                    if (
-                        !this.corvetteAnnounced[i] &&
-                        this.lookoutReadyTimer <= 0 &&
-                        dist <= corvetteSightRange
-                    ) {
+                    if (!this.corvetteAnnounced[i] && this.lookoutReadyTimer <= 0) {
                         this.corvetteAnnounced[i] = true;
                         this.corvetteSpottedAge[i] = 0;
                         const brg = computeTrueBearingDeg(submarine.x, submarine.z, cv.x, cv.z);
@@ -329,13 +413,6 @@ export class TacticalSensorsSystem {
                     }
                 } else {
                     this.corvetteAnnounced[i] = false;
-                }
-            } else if (depthState === 'PERISCOPE') {
-                if (
-                    dist <= TacticalSensorsSystem.PERISCOPE_OPTICAL_RANGE_M ||
-                    (cv === trackedVessel && tdcLocked)
-                ) {
-                    anyTargetSpotted = true;
                 }
             } else {
                 this.corvetteAnnounced[i] = false;
@@ -360,17 +437,13 @@ export class TacticalSensorsSystem {
             return this.lookoutResultBuffer;
         }
 
-        const maxFreighterSightRange =
-            TacticalSensorsSystem.LOOKOUT_360_RANGE_M * lookoutRangeMult;
-        const maxCorvetteSightRange =
-            TacticalSensorsSystem.LOOKOUT_CORVETTE_RANGE_M * lookoutRangeMult;
         let poolIdx = 0;
 
         for (let i = 0; i < freighters.length; i++) {
             const f = freighters[i];
-            if (!f.isAlive) continue;
+            const visState = this.freighterVisState[i];
+            if (!f.isAlive || visState !== TargetVisibilityState.IDENTIFIED) continue;
             const dist = Math.hypot(f.x - submarine.x, f.z - submarine.z);
-            if (dist > maxFreighterSightRange) continue;
 
             const brg = computeTrueBearingDeg(submarine.x, submarine.z, f.x, f.z);
             const card = bearingToCardinal(brg);
@@ -396,14 +469,15 @@ export class TacticalSensorsSystem {
             slot.dirX = proj.dirX;
             slot.dirY = proj.dirY;
             slot.sinceSpottedSec = this.freighterSpottedAge[i];
+            slot.identified = visState === TargetVisibilityState.IDENTIFIED;
             this.activeLookoutSightings.push(slot);
         }
 
         for (let i = 0; i < corvettes.length; i++) {
             const cv = corvettes[i];
-            if (!cv.isAlive) continue;
+            const visState = this.corvetteVisState[i];
+            if (!cv.isAlive || visState !== TargetVisibilityState.IDENTIFIED) continue;
             const dist = Math.hypot(cv.x - submarine.x, cv.z - submarine.z);
-            if (dist > maxCorvetteSightRange) continue;
 
             const brg = computeTrueBearingDeg(submarine.x, submarine.z, cv.x, cv.z);
             const card = bearingToCardinal(brg);
@@ -429,6 +503,7 @@ export class TacticalSensorsSystem {
             slot.dirX = proj.dirX;
             slot.dirY = proj.dirY;
             slot.sinceSpottedSec = this.corvetteSpottedAge[i];
+            slot.identified = visState === TargetVisibilityState.IDENTIFIED;
             this.activeLookoutSightings.push(slot);
         }
 
@@ -605,6 +680,7 @@ export class TacticalSensorsSystem {
         depthState: DepthState,
         submarine: Submarine3D,
         freighters: readonly TargetShip3D[],
+        corvettes: readonly Corvette3D[],
         hydroContacts: readonly HydrophoneContact[],
         catalinas: readonly Catalina3D[],
         lorientStatus: LorientBaseStatus
@@ -624,22 +700,43 @@ export class TacticalSensorsSystem {
         this.activeCompassMarkers.push(lorientSlot);
 
         if (depthState !== 'DEEP') {
-            const maxRange =
-                depthState === 'SURFACE'
-                    ? TacticalSensorsSystem.LOOKOUT_360_RANGE_M *
-                      submarine.getLookoutRangeMultiplier()
-                    : TacticalSensorsSystem.PERISCOPE_OPTICAL_RANGE_M;
             for (let i = 0; i < freighters.length; i++) {
                 const f = freighters[i];
-                if (!f.isAlive) continue;
+                const visState = this.freighterVisState[i];
+                if (!f.isAlive || visState !== TargetVisibilityState.IDENTIFIED) continue;
                 const dx = f.x - submarine.x;
                 const dz = f.z - submarine.z;
                 const dist = Math.hypot(dx, dz);
-                if (dist > maxRange) continue;
 
                 const slot = this.compassMarkersPool[poolIdx++];
                 slot.id = `freighter-visual-${i}`;
                 slot.kind = 'freighter';
+                slot.bearingDeg = Phaser.Math.Wrap(
+                    Phaser.Math.RadToDeg(Math.atan2(dx, -dz)),
+                    0,
+                    360
+                );
+                slot.arcWidthDeg = undefined;
+                slot.distanceM = dist;
+                slot.blinking = undefined;
+                slot.highlighted = undefined;
+                this.activeCompassMarkers.push(slot);
+            }
+
+            for (let i = 0; i < corvettes.length; i++) {
+                const cv = corvettes[i];
+                const visState = this.corvetteVisState[i];
+                if (!cv.isAlive || visState !== TargetVisibilityState.IDENTIFIED) continue;
+                if (depthState === 'SURFACE') {
+                    continue;
+                }
+                const dx = cv.x - submarine.x;
+                const dz = cv.z - submarine.z;
+                const dist = Math.hypot(dx, dz);
+
+                const slot = this.compassMarkersPool[poolIdx++];
+                slot.id = `corvette-visual-${i}`;
+                slot.kind = 'corvette';
                 slot.bearingDeg = Phaser.Math.Wrap(
                     Phaser.Math.RadToDeg(Math.atan2(dx, -dz)),
                     0,

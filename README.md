@@ -1,4 +1,4 @@
-# UBOAT Sturm — v0.4.17
+# UBOAT Sturm — v0.6.39
 
 ![UBOAT Sturm](public/assets/uboat.svg)
 
@@ -35,19 +35,26 @@ Requires Node.js and npm.
 
 ```bash
 npm install
-npm run dev-nolog     # Vite dev server (port 8080)
+npm run dev-nolog     # Vite dev server (port 5173)
 npm run build-nolog   # production build into dist/
 npx tsc --noEmit      # client type check
 npx tsc -p tsconfig.server.json --noEmit   # server/MCP type check
 ```
 
-`npm run dev` and `npm run build` do the same, but first run `log.js` (HTTP telemetry inherited from the Phaser template).
+`npm run dev` and `npm run build` are equivalent to `dev-nolog` and `build-nolog` (`log.js` is opt-in).
 
 ### Local multiplayer relay
 ```bash
 node server/relayServer.mjs        # ws://localhost:8080/ws (set env PORT to change)
 ```
-The client uses `ws://localhost:8080/ws` by default; set `VITE_RELAY_URL` to use another relay. Since the Vite dev server also uses port `8080` (`vite/config.dev.mjs`), run the relay with `PORT=<other port>` and point `VITE_RELAY_URL` to it.
+The client uses `ws://localhost:8080/ws` by default; set `VITE_RELAY_URL` to use another relay.
+
+### Full local multiplayer environment
+```bash
+npm run build:server               # required once before running relay/headless
+npm run dev:local                  # starts relay + headless dedicated host + Vite client
+```
+Main flags: `--room "<name>"` (default `"Local Test"`), `--private`, `--token <token>`, `--no-headless` (relay + client only), `--no-client` (relay + headless only). Environment: `RELAY_PORT`, `RELAY_DEDICATED_TOKEN`.
 
 ### Cloudflare relay
 ```bash

@@ -17,14 +17,14 @@ function depthStateToU8(d: DepthState): number {
     return d === 'SURFACE' ? 0 : d === 'PERISCOPE' ? 1 : 2;
 }
 
-export function u8ToDepthState(v: number): DepthState {
+function u8ToDepthState(v: number): DepthState {
     return v === 0 ? 'SURFACE' : v === 1 ? 'PERISCOPE' : 'DEEP';
 }
 
 function crewStateToAnimCode(state: string): number {
     if (state === 'RETRACTING') return CREW_ANIM_RETRACTING;
     if (state === 'MANNING') return CREW_ANIM_MANNING;
-    if (state === 'SUBMERGED') return CREW_ANIM_SUBMERGED;
+    if (state === 'STOWED' || state === 'SUBMERGED') return CREW_ANIM_SUBMERGED;
     return CREW_ANIM_MANNED;
 }
 

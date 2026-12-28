@@ -19,8 +19,30 @@ import { CREW_DIALOGUE_COLORS } from '../config/crewDialogueConfig';
 import { netSession } from '../net/NetSession';
 import { FF_SUB_HIT_RADIUS_M } from '../net/MultiplayerRules';
 import {
+    AI_HIT_VALIDATE_CATALINA_RADIUS_M,
+    AI_HIT_VALIDATE_SHIP_RADIUS_M,
+    AI_IMPACT_NOTIFY_BOMB_M,
+    AI_IMPACT_NOTIFY_CORVETTE_M,
+    AI_IMPACT_NOTIFY_STRAFE_M,
+    DMG_WEAPON_CATALINA_BOMB,
+    DMG_WEAPON_CATALINA_STRAFE,
+    DMG_WEAPON_CORVETTE_SHELL,
+    EVT_CATALINA_DOWN,
+    EVT_CORVETTE_SUNK,
+    EVT_FF_WARNING,
+    EVT_HUNT_ON,
+    EVT_RENEGADE_ON,
+    EVT_SHIP_SUNK,
+    EVT_SUB_DAMAGE,
+    HIT_KIND_CATALINA,
+    HIT_KIND_CORVETTE,
+    HIT_KIND_FREIGHTER,
+    HIT_KIND_SUB
+} from '../net/sharedConstants';
+import {
     FIRE_PROXIMITY_RADIUS_M,
     FIRE_WEAPON_CATALINA_BOMB,
+    FIRE_WEAPON_CATALINA_STRAFE,
     FIRE_WEAPON_CORVETTE_SHELL,
     FIRE_WEAPON_FLAK_START,
     FIRE_WEAPON_FLAK_STOP,
@@ -36,20 +58,7 @@ import type { AtlanticEncounterDirector } from './AtlanticEncounterDirector';
 import type { CombatAndAudioBridge } from './CombatAndAudioBridge';
 import type { PatrolLogbookSystem } from './PatrolLogbookSystem';
 
-const HIT_KIND_FREIGHTER = 0;
-const HIT_KIND_CORVETTE = 1;
-const HIT_KIND_SUB = 2;
-const HIT_KIND_CATALINA = 3;
-const EVT_SHIP_SUNK = 1;
-const EVT_CORVETTE_SUNK = 2;
-const EVT_CATALINA_DOWN = 3;
-const EVT_FF_WARNING = 4;
-const EVT_RENEGADE_ON = 5;
-const EVT_HUNT_ON = 7;
-const EVT_SUB_DAMAGE = 8;
-const DMG_WEAPON_CORVETTE_SHELL = 3;
-const DMG_WEAPON_CATALINA_BOMB = 4;
-const DMG_WEAPON_CATALINA_STRAFE = 5;
+
 
 /**
  * Sincroniza o submarino local (10 Hz) e o pool fixo de 4 `RemoteSubmarine3D`
@@ -77,7 +86,7 @@ export class NetworkSyncSystem {
     private readonly hasPending = new Uint8Array(4);
     private readonly remoteSinceLastStateSec = new Float32Array(4);
     private readonly remoteFlakCooldown = new Float32Array(4);
-    private readonly recentProjIds = new Uint16Array(16);
+    private readonly recentProjIds = new Uint32Array(16);
     private recentProjHead = 0;
     private localProjSeq = 1;
     private readonly muzzleScratch = { x: 0, y: 0, z: 0, dirX: 0, dirY: 0, dirZ: 0 };
@@ -95,7 +104,7 @@ export class NetworkSyncSystem {
     private sendAccumSec = 0;
     private snapAccumSec = 0;
     private keyframeAccumSec = 0;
-    private ffDecayTimerSec = 0;
+    private readonly ffResetTimerSec = new Float32Array(5);
     private readonly localStateBuf: SubNetState = {
         x: 0,
         z: 0,
@@ -167,6 +176,7 @@ export class NetworkSyncSystem {
             this.ffPoints[s],
             BALANCE_CONFIG.multiplayer.friendlyFire.rehabilitatedPoints
         );
+        this.ffResetTimerSec[s] = 0;
         if (this.director) {
             this.director.localIsRenegade = false;
         }
@@ -200,6 +210,9 @@ export class NetworkSyncSystem {
         netSession.onHostTransfer = (evt) => {
             if (this.director) {
                 this.director.replicaMode = !session.isHost;
+                if (session.isHost) {
+                    this.director.onPromoteToHost();
+                }
             }
             const name = this.slotCallsigns[evt.newHostSlot] || `P${evt.newHostSlot + 1}`;
             this.onCombatMessage?.({
@@ -255,7 +268,12 @@ export class NetworkSyncSystem {
                 : kind === 'catalina_bomb'
                   ? DMG_WEAPON_CATALINA_BOMB
                   : DMG_WEAPON_CATALINA_STRAFE;
-        const radius = kind === 'catalina_strafe' ? 28 : 42;
+        const radius =
+            kind === 'corvette_shell'
+                ? AI_IMPACT_NOTIFY_CORVETTE_M
+                : kind === 'catalina_bomb'
+                  ? AI_IMPACT_NOTIFY_BOMB_M
+                  : AI_IMPACT_NOTIFY_STRAFE_M;
         for (let i = 0; i < this.remotes.length; i++) {
             const remote = this.remotes[i];
             if (!remote.active) continue;
@@ -314,16 +332,27 @@ export class NetworkSyncSystem {
         }
 
         if (session.isHost) {
-            this.ffDecayTimerSec += dt;
-            if (this.ffDecayTimerSec >= BALANCE_CONFIG.multiplayer.friendlyFire.decayIntervalSec) {
-                this.ffDecayTimerSec = 0;
-                for (let i = 0; i < this.ffPoints.length; i++) {
-                    if (this.ffPoints[i] > 0) this.ffPoints[i]--;
+            const resetSec = BALANCE_CONFIG.multiplayer.friendlyFire.resetIntervalSec;
+            for (let i = 0; i < this.ffPoints.length; i++) {
+                if (this.ffPoints[i] > 0) {
+                    this.ffResetTimerSec[i] += dt;
+                    if (this.ffResetTimerSec[i] >= resetSec) {
+                        this.ffPoints[i] = 0;
+                        this.ffResetTimerSec[i] = 0;
+                    }
                 }
             }
         }
 
         if (session.isHost && this.director) {
+            for (let i = 0; i < this.remotes.length; i++) {
+                const r = this.remotes[i];
+                if (r.active && r.slotId >= 0 && r.slotId < 5) {
+                    this.director.anchorRegistry.syncFromRemote(r.slotId, r);
+                } else if (r.slotId >= 0 && r.slotId < 5) {
+                    this.director.anchorRegistry.setSlotInactive(r.slotId);
+                }
+            }
             this.snapAccumSec += dt;
             if (this.snapAccumSec >= NetworkSyncSystem.SNAP_INTERVAL_SEC) {
                 this.snapAccumSec = 0;
@@ -432,6 +461,17 @@ export class NetworkSyncSystem {
                     }
                 }
                 break;
+            case FIRE_WEAPON_CATALINA_STRAFE:
+                if (!session.isHost && this.director) {
+                    const cat = this.director.catalinas[msg.sourceIdx];
+                    if (cat) {
+                        cat.spawnVisualStrafeBurst(msg.x, msg.y, msg.z, msg.azRad, msg.elOrParam);
+                        if (distM <= 1400) {
+                            proceduralAudio.playMachineGunBurst(distM);
+                        }
+                    }
+                }
+                break;
         }
     }
 
@@ -487,7 +527,9 @@ export class NetworkSyncSystem {
         dst.periscopeExt = state.periscopeExt;
         if (this.hasPending[idx] === 0) this.hasPending[idx] = 1;
         this.remoteSinceLastStateSec[idx] = 0;
-        this.slotFlags[senderSlot] = state.flags;
+        const hostAuthMask = SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED;
+        this.slotFlags[senderSlot] =
+            (state.flags & ~hostAuthMask) | (this.slotFlags[senderSlot] & hostAuthMask);
     }
 
     private validateFriendlyFireHit(
@@ -507,11 +549,12 @@ export class NetworkSyncSystem {
         ) {
             return;
         }
-        // Dedupe por projectileId (ring buffer fixo Zero-GC)
+        // Dedupe por (attackerSlot, projectileId) (ring buffer fixo Zero-GC)
+        const projKey = ((attackerSlot & 0xff) << 16) | (projectileId & 0xffff);
         for (let i = 0; i < this.recentProjIds.length; i++) {
-            if (this.recentProjIds[i] === projectileId && projectileId !== 0) return;
+            if (this.recentProjIds[i] === projKey && projectileId !== 0) return;
         }
-        this.recentProjIds[this.recentProjHead] = projectileId;
+        this.recentProjIds[this.recentProjHead] = projKey;
         this.recentProjHead = (this.recentProjHead + 1) & 15;
 
         const victimFlags = this.slotFlags[victimSlot];
@@ -529,6 +572,8 @@ export class NetworkSyncSystem {
             if (Math.hypot(sub.x - hitX, sub.z - hitZ) > maxDist) return;
         } else if (victimSlot === session.localSlot && this.localSubRef) {
             if (Math.hypot(this.localSubRef.x - hitX, this.localSubRef.z - hitZ) > maxDist) return;
+        } else {
+            return;
         }
 
         // Confirma o impacto na vítima usando o pipeline de dano compartilhado do SP
@@ -540,6 +585,7 @@ export class NetworkSyncSystem {
 
         const ffCfg = BALANCE_CONFIG.multiplayer.friendlyFire;
         this.ffPoints[attackerSlot] = Math.min(255, this.ffPoints[attackerSlot] + 1);
+        this.ffResetTimerSec[attackerSlot] = 0;
         const pts = this.ffPoints[attackerSlot];
 
         this.handleStateEvent(EVT_FF_WARNING, attackerSlot, victimSlot, pts, hitX, hitZ);
@@ -566,15 +612,16 @@ export class NetworkSyncSystem {
     ): void {
         const dir = this.director;
         if (!dir || attackerSlot < 0 || attackerSlot >= 5) return;
+        const projKey = ((attackerSlot & 0xff) << 16) | (projectileId & 0xffff);
         for (let i = 0; i < this.recentProjIds.length; i++) {
-            if (this.recentProjIds[i] === projectileId && projectileId !== 0) return;
+            if (this.recentProjIds[i] === projKey && projectileId !== 0) return;
         }
-        this.recentProjIds[this.recentProjHead] = projectileId;
+        this.recentProjIds[this.recentProjHead] = projKey;
         this.recentProjHead = (this.recentProjHead + 1) & 15;
 
         if (kind === HIT_KIND_FREIGHTER) {
             const f = dir.freighters[targetIdx];
-            if (!f || !f.isAlive || Math.hypot(f.x - hitX, f.z - hitZ) > 120) return;
+            if (!f || !f.isAlive || Math.hypot(f.x - hitX, f.z - hitZ) > AI_HIT_VALIDATE_SHIP_RADIUS_M) return;
             const res = f.applyNetDamage(weapon, hitX, hitZ);
             if (res.sunkNow) {
                 dir.syncPlayerSunkFreighters();
@@ -583,7 +630,7 @@ export class NetworkSyncSystem {
             }
         } else if (kind === HIT_KIND_CORVETTE) {
             const cv = dir.corvettes[targetIdx];
-            if (!cv || !cv.isAlive || Math.hypot(cv.x - hitX, cv.z - hitZ) > 120) return;
+            if (!cv || !cv.isAlive || Math.hypot(cv.x - hitX, cv.z - hitZ) > AI_HIT_VALIDATE_SHIP_RADIUS_M) return;
             const res = cv.applyNetDamage(weapon, hitX, hitZ);
             if (res.sunkNow) {
                 this.handleStateEvent(EVT_CORVETTE_SUNK, attackerSlot, targetIdx, weapon, hitX, hitZ);
@@ -591,7 +638,7 @@ export class NetworkSyncSystem {
             }
         } else if (kind === HIT_KIND_CATALINA) {
             const cat = dir.catalinas[targetIdx];
-            if (!cat || !cat.isInScene || Math.hypot(cat.x - hitX, cat.z - hitZ) > 140) return;
+            if (!cat || !cat.isInScene || Math.hypot(cat.x - hitX, cat.z - hitZ) > AI_HIT_VALIDATE_CATALINA_RADIUS_M) return;
             const res = cat.applyNetFlakHit(hitX, hitZ);
             if (res === 'shotDown') {
                 dir.notifyCatalinaShotDown(targetIdx);

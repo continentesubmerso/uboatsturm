@@ -300,6 +300,14 @@ export class CompassBar extends Phaser.GameObjects.Container {
                 } else {
                     g.fillCircle(cx, -8.5, 2.6);
                 }
+            } else if (m.kind === 'unidentified') {
+                g.fillStyle(0x9eb4c4, 0.72);
+                if (atEdge) {
+                    const d = Math.sign(relDeg) || 1;
+                    g.fillTriangle(cx + d * 3, -8, cx - d * 2, -10.5, cx - d * 2, -5.5);
+                } else {
+                    g.fillCircle(cx, -8.5, 2.0);
+                }
             } else if (m.kind === 'corvette') {
                 g.fillStyle(0xff4747, blinkOn ? 1 : 0.72);
                 if (atEdge) {

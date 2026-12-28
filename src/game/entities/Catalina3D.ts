@@ -9,6 +9,13 @@ import {
 } from '../engine3d/Geometry3D';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
+import {
+    CATALINA_BOMB_GRAVITY,
+    CATALINA_BOMB_INHERIT_SPEED_MULT,
+    CATALINA_BOMB_INIT_VY,
+    CATALINA_LOOKOUT_ALERT_M,
+    CATALINA_PERISCOPE_ALERT_M
+} from '../net/sharedConstants';
 import { angleWrap, clamp, linear, shortestAngleBetween } from '../core/MathUtil';
 import type { CatalinaAlertStatus, DepthState, FlakHitResult } from '../GameTypes';
 
@@ -17,6 +24,7 @@ const rnd = Phaser.Math.FloatBetween;
 interface PooledTracer {
     node: Node3D;
     active: boolean;
+    visualOnly?: boolean;
     x: number;
     y: number;
     z: number;
@@ -147,12 +155,12 @@ export class Catalina3D {
     private static readonly SPAWN_DIST_MIN_M = 2150;
     private static readonly SPAWN_DIST_MAX_M = 2400;
     /** Raio base de detecção do Catalina por dois vigias na ponte. */
-    private static readonly BASE_LOOKOUT_ALERT_M = 2000;
-    private static readonly PERISCOPE_ALERT_M = 350;
+    private static readonly BASE_LOOKOUT_ALERT_M = CATALINA_LOOKOUT_ALERT_M;
+    private static readonly PERISCOPE_ALERT_M = CATALINA_PERISCOPE_ALERT_M;
 
-    private static readonly STRAFE_START_DIST_M = 320;
-    private static readonly STRAFE_END_DIST_M = 70;
-    private static readonly BOMB_DROP_START_DIST_M = 70;
+    private static readonly STRAFE_START_DIST_M = BALANCE_CONFIG.encounters.catalina.strafeStartDistM;
+    private static readonly STRAFE_END_DIST_M = BALANCE_CONFIG.encounters.catalina.strafeEndDistM;
+    private static readonly BOMB_DROP_START_DIST_M = BALANCE_CONFIG.encounters.catalina.bombOverflightRangeM;
     private static readonly TRACER_POOL_SIZE = 18;
     private static readonly BOMB_POOL_SIZE = 4;
 
@@ -348,6 +356,13 @@ export class Catalina3D {
     public onAlarmTriggered?: (distanceM: number, lookoutRangeMult: number) => void;
     public onAttackStarted?: () => void;
     public onStrafeBurst?: (wx: number, wz: number) => void;
+    public onStrafeFired?: (
+        x: number,
+        y: number,
+        z: number,
+        yawRad: number,
+        pitchRad: number
+    ) => void;
     public onStrafeImpact?: (wx: number, wz: number) => void;
     public onStrafeCrewHit?: (wx: number, wz: number) => boolean;
     public onBombDetonated?: (wx: number, wz: number) => void;
@@ -514,8 +529,21 @@ export class Catalina3D {
         this.replicaTargetHeadingRad = headingRad;
         this.replicaSinceSnapSec = 0;
         this.replicaHasTarget = true;
-        this.alarmTriggered =
-            Math.hypot(x - this.world.cameraTarget.x, z - this.world.cameraTarget.z) <= 2000;
+        const wasAlarmed = this.alarmTriggered;
+        const distToCamTarget = Math.hypot(
+            x - this.world.cameraTarget.x,
+            z - this.world.cameraTarget.z
+        );
+        if (this.hiddenByDeepFog || distToCamTarget > Catalina3D.BASE_LOOKOUT_ALERT_M + 100) {
+            this.alarmTriggered = false;
+        } else if (distToCamTarget <= Catalina3D.BASE_LOOKOUT_ALERT_M) {
+            this.alarmTriggered = true;
+            if (!wasAlarmed) {
+                this.reactionTotalSec = Math.max(3.0, distToCamTarget / Catalina3D.CRUISE_SPEED);
+                this.reactionRemainingSec = this.reactionTotalSec;
+                this.onAlarmTriggered?.(distToCamTarget, 1);
+            }
+        }
         this.planeRoot.visible = !this.hiddenByDeepFog;
     }
 
@@ -607,16 +635,20 @@ export class Catalina3D {
     public getStatus(subX: number, subZ: number): CatalinaAlertStatus {
         const out = this.statusBuffer;
         const inScene = this.phase !== 'inactive';
-        out.active = inScene && this.alarmTriggered;
+        const dx = this.x - subX;
+        const dz = this.z - subZ;
+        const dist = inScene ? Math.hypot(dx, dz) : 9999;
+        out.active =
+            inScene &&
+            this.alarmTriggered &&
+            dist <= Catalina3D.BASE_LOOKOUT_ALERT_M + 50;
         out.inScene = inScene;
         out.phase = out.active ? this.phase : 'inactive';
         out.suppressed = this.isSuppressed;
         out.reactionRemainingSec = out.active ? Math.max(0, this.reactionRemainingSec) : 0;
         out.reactionTotalSec = this.reactionTotalSec;
         if (out.active) {
-            const dx = this.x - subX;
-            const dz = this.z - subZ;
-            out.distanceM = Math.hypot(dx, dz);
+            out.distanceM = dist;
             out.bearingDeg = Phaser.Math.Wrap(
                 Phaser.Math.RadToDeg(Math.atan2(dx, -dz)),
                 0,
@@ -624,7 +656,7 @@ export class Catalina3D {
             );
         } else {
             out.bearingDeg = 0;
-            out.distanceM = inScene ? Math.hypot(this.x - subX, this.z - subZ) : 9999;
+            out.distanceM = dist;
         }
         return out;
     }
@@ -1156,6 +1188,11 @@ export class Catalina3D {
         if (this.strafeShotsLeftInBurst <= 0) {
             this.strafeShotsLeftInBurst = 4;
             this.onStrafeBurst?.(this.x, this.z);
+            const nose = this.planeLocalToWorld(0, 0.35, -9.6);
+            const yaw = Math.atan2(sub.x - nose.x, -(sub.z - nose.z));
+            const horiz = Math.max(1, Math.hypot(sub.x - nose.x, sub.z - nose.z));
+            const pitch = Math.atan2(this.world.getWaveHeightAt(sub.x, sub.z) + 0.6 - nose.y, horiz);
+            this.onStrafeFired?.(nose.x, nose.y, nose.z, yaw, pitch);
         }
 
         this.spawnStrafingTracer(sub);
@@ -1193,6 +1230,7 @@ export class Catalina3D {
         const tracerSpeed = 190;
 
         slot.active = true;
+        slot.visualOnly = false;
         slot.x = origin.x;
         slot.y = origin.y;
         slot.z = origin.z;
@@ -1225,15 +1263,21 @@ export class Catalina3D {
                 t.active = false;
                 t.node.visible = false;
                 if (t.y <= wy + 1.6) {
-                    this.onStrafeImpact?.(t.x, t.z);
-                    if (
-                        sub.exposedCrewCount > 0 &&
-                        this.crewCasualtyCooldown <= 0 &&
-                        this.isCrewImpactZone(t.x, t.z, sub) &&
-                        Math.random() < 0.32 &&
-                        this.onStrafeCrewHit?.(t.x, t.z)
-                    ) {
-                        this.crewCasualtyCooldown = 0.72;
+                    if (t.visualOnly) {
+                        if (!this.hiddenByDeepFog) {
+                            this.fx.strafingSplash(t.x, t.z);
+                        }
+                    } else {
+                        this.onStrafeImpact?.(t.x, t.z);
+                        if (
+                            sub.exposedCrewCount > 0 &&
+                            this.crewCasualtyCooldown <= 0 &&
+                            this.isCrewImpactZone(t.x, t.z, sub) &&
+                            Math.random() < 0.32 &&
+                            this.onStrafeCrewHit?.(t.x, t.z)
+                        ) {
+                            this.crewCasualtyCooldown = 0.72;
+                        }
                     }
                 }
             }
@@ -1268,7 +1312,7 @@ export class Catalina3D {
 
         const sinH = Math.sin(this.headingRad);
         const cosH = Math.cos(this.headingRad);
-        const inheritSpeed = planeHorizSpeed * 0.88;
+        const inheritSpeed = planeHorizSpeed * CATALINA_BOMB_INHERIT_SPEED_MULT;
 
         slot.active = true;
         slot.visualOnly = false;
@@ -1276,7 +1320,7 @@ export class Catalina3D {
         slot.y = dropOrigin.y;
         slot.z = dropOrigin.z;
         slot.vx = sinH * inheritSpeed + rnd(-1.4, 1.4);
-        slot.vy = -2.8;
+        slot.vy = CATALINA_BOMB_INIT_VY;
         slot.vz = -cosH * inheritSpeed + rnd(-1.4, 1.4);
 
         slot.node.setPosition(slot.x, slot.y, slot.z);
@@ -1305,15 +1349,70 @@ export class Catalina3D {
         slot.y = y;
         slot.z = z;
         slot.vx = sinH * inheritSpeed;
-        slot.vy = -2.8;
+        slot.vy = CATALINA_BOMB_INIT_VY;
         slot.vz = -cosH * inheritSpeed;
         slot.node.setPosition(x, y, z);
         slot.node.setRotation(-0.08, -headingRad, 0);
         slot.node.visible = !this.hiddenByDeepFog;
     }
 
+    /** Spawna uma rajada visual de metralhadora (sem dano local) no cliente réplica. */
+    public spawnVisualStrafeBurst(
+        x: number,
+        y: number,
+        z: number,
+        yawRad: number,
+        pitchRad: number
+    ): void {
+        this.muzzleFlashTimer = 0.22;
+        const tracerSpeed = 190;
+        for (let k = 0; k < 4; k++) {
+            let slot = this.tracers.find((t) => !t.active);
+            if (!slot) slot = this.tracers[0];
+            const yaw = yawRad + rnd(-0.025, 0.025);
+            const pitch = pitchRad + rnd(-0.015, 0.015);
+            const cosP = Math.cos(pitch);
+            slot.active = true;
+            slot.visualOnly = true;
+            slot.x = x;
+            slot.y = y;
+            slot.z = z;
+            slot.vx = Math.sin(yaw) * cosP * tracerSpeed;
+            slot.vy = Math.sin(pitch) * tracerSpeed;
+            slot.vz = -Math.cos(yaw) * cosP * tracerSpeed;
+            slot.age = 0;
+            slot.maxLife = 2.0;
+            slot.node.setPosition(x, y, z);
+            slot.node.setRotation(pitch, -yaw, 0);
+            slot.node.visible = !this.hiddenByDeepFog;
+        }
+    }
+
     public updateVisualBombs(dt: number): void {
         this.updatePooledBombs(dt);
+        if (this.muzzleFlashTimer > 0) {
+            this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+            this.noseMuzzleFlash.visible = this.muzzleFlashTimer > 0 && !this.hiddenByDeepFog;
+        } else {
+            this.noseMuzzleFlash.visible = false;
+        }
+        for (let i = 0; i < this.tracers.length; i++) {
+            const t = this.tracers[i];
+            if (!t.active) continue;
+            t.age += dt;
+            t.x += t.vx * dt;
+            t.y += t.vy * dt;
+            t.z += t.vz * dt;
+            t.node.setPosition(t.x, t.y, t.z);
+            const wy = this.world.getWaveHeightAt(t.x, t.z);
+            if (t.y <= wy + 0.35 || t.age >= t.maxLife) {
+                t.active = false;
+                t.node.visible = false;
+                if (t.y <= wy + 1.6 && !this.hiddenByDeepFog) {
+                    this.fx.strafingSplash(t.x, t.z);
+                }
+            }
+        }
         if (this.phase === 'crashing') {
             this.y -= 18 * dt;
             this.planeRoot.rotationZ += 2.2 * dt;
@@ -1343,11 +1442,24 @@ export class Catalina3D {
                 this.headingRad +
                     shortestAngleBetween(this.headingRad, this.replicaTargetHeadingRad) * blend
             );
-            this.alarmTriggered =
-                Math.hypot(
-                    this.x - this.world.cameraTarget.x,
-                    this.z - this.world.cameraTarget.z
-                ) <= 2000;
+            const wasAlarmed = this.alarmTriggered;
+            const distToCamTarget = Math.hypot(
+                this.x - this.world.cameraTarget.x,
+                this.z - this.world.cameraTarget.z
+            );
+            if (this.hiddenByDeepFog || distToCamTarget > Catalina3D.BASE_LOOKOUT_ALERT_M + 100) {
+                this.alarmTriggered = false;
+            } else if (distToCamTarget <= Catalina3D.BASE_LOOKOUT_ALERT_M) {
+                this.alarmTriggered = true;
+                this.reactionRemainingSec = Math.max(
+                    0,
+                    (distToCamTarget - 45) / Catalina3D.CRUISE_SPEED
+                );
+                if (!wasAlarmed) {
+                    this.reactionTotalSec = Math.max(3.0, distToCamTarget / Catalina3D.CRUISE_SPEED);
+                    this.onAlarmTriggered?.(distToCamTarget, 1);
+                }
+            }
             this.planeRoot.setPosition(this.x, this.y, this.z);
             this.planeRoot.rotationY = -this.headingRad;
             this.planeRoot.visible = !this.hiddenByDeepFog;
@@ -1368,7 +1480,7 @@ export class Catalina3D {
     }
 
     private updatePooledBombs(dt: number): void {
-        const gravity = -28;
+        const gravity = CATALINA_BOMB_GRAVITY;
         for (let i = 0; i < this.bombs.length; i++) {
             const b = this.bombs[i];
             if (!b.active) continue;

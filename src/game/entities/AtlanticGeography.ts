@@ -5,16 +5,31 @@ import type { AtlanticZoneId } from '../GameTypes';
  * compartilháveis entre `NorthAtlanticMap3D` e o host dedicado headless em Node.js.
  */
 export const ATLANTIC_GEO = {
-    WORLD_WIDTH: 3024,
-    HALF_WIDTH: 1512,
-    ZONE_WEST_X: -756,
-    ZONE_EAST_X: 756,
-    LORIENT_BAY_Z: 450,
-    LORIENT_DOCK_X: 1534,
-    LORIENT_DOCK_Z: 450,
+    WORLD_WIDTH: 9072,
+    HALF_WIDTH: 4536,
+    ZONE_WEST_X: -1400,
+    ZONE_EAST_X: 2700,
+    LORIENT_BAY_Z: 752,
+    LORIENT_DOCK_X: 4126,
+    LORIENT_DOCK_Z: 752,
     LORIENT_DOCK_RADIUS_M: 88,
-    LORIENT_SAFE_RADIUS_M: 600
+    LORIENT_SAFE_RADIUS_M: 60,
+    LORIENT_AI_SPAWN_EXCLUSION_M: 1000
 } as const;
+
+export interface AiSpawnBand {
+    readonly zone: 'US_COAST' | 'MID_ATLANTIC' | 'BISCAY_CHANNEL';
+    readonly minX: number;
+    readonly maxX: number;
+    readonly spawnX: number;
+    readonly z: number;
+}
+
+export const AI_SPAWN_BANDS: readonly AiSpawnBand[] = [
+    { zone: 'US_COAST', minX: -4350, maxX: ATLANTIC_GEO.ZONE_WEST_X, spawnX: -4050, z: -780 },
+    { zone: 'MID_ATLANTIC', minX: ATLANTIC_GEO.ZONE_WEST_X, maxX: ATLANTIC_GEO.ZONE_EAST_X, spawnX: -1200, z: 0 },
+    { zone: 'BISCAY_CHANNEL', minX: ATLANTIC_GEO.ZONE_EAST_X, maxX: 4350, spawnX: 3000, z: 660 }
+];
 
 export function isInsideLorientSafeZone(x: number, z: number, extraMarginM = 0): boolean {
     const r = ATLANTIC_GEO.LORIENT_SAFE_RADIUS_M + extraMarginM;

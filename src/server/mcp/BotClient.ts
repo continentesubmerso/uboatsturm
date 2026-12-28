@@ -11,6 +11,11 @@ import {
     type SpawnPoseOut
 } from '../../game/net/MultiplayerRules.js';
 import {
+    MAX_CATALINAS,
+    MAX_CORVETTES,
+    MAX_FREIGHTERS
+} from '../../game/net/sharedConstants.js';
+import {
     encodeFire,
     encodeSubState,
     decodeSubState,
@@ -44,6 +49,28 @@ import {
     type SubNetState
 } from '../../game/net/protocol.js';
 
+import {
+    computeMinHullClearance,
+    decodeStateEventSummary,
+    decodeSubFlags,
+    decodeWorldSnapshotPacket,
+    isInGhgBlindZone,
+    type CatalinaEntry,
+    type RemoteSubEntry,
+    type ShipEntry,
+    type SnapshotDecodeOut
+} from './BotPacketCodec.js';
+import {
+    EVT_CATALINA_DOWN,
+    EVT_CORVETTE_SUNK,
+    EVT_SHIP_SUNK,
+    FF_FLAK20_FLOOD_PCT,
+    FF_GUN88_FLOOD_PCT,
+    FF_TORPEDO_FLOOD_PCT
+} from '../../game/net/sharedConstants.js';
+import { stepBotAutoPatrol, type AutoPatrolMode } from './BotAutoPatrol.js';
+import { PROPULSION_MATRIX, THROTTLE_STAGES } from '../../game/PropulsionMatrix.js';
+
 declare const process: { env: Record<string, string | undefined>; argv: string[] };
 declare function setTimeout(cb: () => void, ms: number): unknown;
 declare function clearTimeout(id: unknown): void;
@@ -67,9 +94,9 @@ const MAX_EVENTS = 20;
 const TACTICAL_MAX_DIST_M = 3500;
 const TACTICAL_MAX_ITEMS = 4;
 const TACTICAL_MAX_EVENTS = 5;
-const SUB_AVOID_RADIUS_M = 180;
+const TACTICAL_VERBOSE_EVENTS = 10;
 
-export type AutoPatrolMode = 'hunt_convoy' | 'patrol_lorient' | 'attack_corvette' | 'friendly_fire_test';
+export type { AutoPatrolMode };
 
 const SUB_FLAG_RENEGADE = 1 << 0;
 const SUB_FLAG_HUNTED = 1 << 1;
@@ -79,40 +106,7 @@ const EVT_RENEGADE_ON = 5;
 const EVT_HUNT_ON = 7;
 const EVT_SUB_DAMAGE = 8;
 
-const WEAPON_DAMAGE_PCT = [75, 28, 4, 30, 60] as const;
-
-interface RemoteSubEntry {
-    slotId: number;
-    connected: boolean;
-    callsign: string;
-    emblemId: number;
-    flags: number;
-    x: number;
-    y: number;
-    z: number;
-    headingRad: number;
-    depthState: number;
-    hullPct: number;
-}
-
-interface ShipEntry {
-    idx: number;
-    active: boolean;
-    stateIdx: number;
-    x: number;
-    z: number;
-    headingRad: number;
-    hp: number;
-}
-
-interface CatalinaEntry {
-    idx: number;
-    active: boolean;
-    x: number;
-    y: number;
-    z: number;
-    headingRad: number;
-}
+const WEAPON_DAMAGE_PCT = [FF_TORPEDO_FLOOD_PCT, FF_GUN88_FLOOD_PCT, FF_FLAK20_FLOOD_PCT, 30, 60] as const;
 
 export interface BotEventEntry {
     tMs: number;
@@ -145,6 +139,10 @@ export class BotClient {
     private rudderDeg = 0;
     private depthState = 0; // 0=SURFACE, 1=PERISCOPE, 2=DEEP
     private hullPct = 100;
+    private batteryPct = 100;
+    private ammoTorp = 14;
+    private ammoGun88 = 60;
+    private ammoFlak = 200;
     private crewMask = 0x3f;
     private flags = 0;
     private convoysSunk = 0;
@@ -152,22 +150,30 @@ export class BotClient {
 
     // Estado Zero-GC da patrulha autônoma (run_auto_patrol)
     private patrolActive = false;
-    private patrolMode: AutoPatrolMode = 'hunt_convoy';
-    private patrolTargetIdx = -1;
-    private patrolEndMs = 0;
+    public patrolMode: AutoPatrolMode = 'hunt_convoy';
+    public patrolTargetIdx = -1;
+    public patrolStartMs = 0;
+    public patrolEndMs = 0;
     private patrolDurationSec = 60;
-    private patrolSpawnX = 0;
-    private patrolSpawnZ = 0;
-    private patrolGunCd = 0;
-    private patrolTorpCd = 0;
-    private patrolFlakCd = 0;
-    private patrolFlakOn = false;
-    private patrolShots = 0;
-    private patrolHitsClaimed = 0;
+    public patrolSpawnX = 0;
+    public patrolSpawnZ = 0;
+    public patrolGunCd = 0;
+    public patrolTorpCd = 0;
+    public patrolFlakCd = 0;
+    public patrolFlakOn = false;
+    public patrolShots = 0;
+    public patrolHitsClaimed = 0;
+    private patrolHitsConfirmed = 0;
+    private patrolHitsConfirmedIndirect = 0;
     private patrolHitsReceived = 0;
     private patrolSunkEvents = 0;
-    private patrolMinHull = 100;
-    private patrolMaxDist = 0;
+    private patrolSunkConfirmed = 0;
+    public patrolFirstShotSec: number | null = null;
+    private patrolFirstHitSec: number | null = null;
+    public patrolEngageDistSum = 0;
+    public patrolEngageDistCount = 0;
+    public patrolMinHull = 100;
+    public patrolMaxDist = 0;
     private patrolResolve: ((summary: Record<string, unknown>) => void) | null = null;
 
     private readonly writer = new NetWriter();
@@ -223,6 +229,12 @@ export class BotClient {
     private readonly events: BotEventEntry[] = [];
     private readonly spawnScratch: SpawnPoseOut = { x: 0, z: 0, headingRad: 0 };
     private readonly sepScratch: SeparationDeltaOut = { dx: 0, dz: 0, collided: false };
+    private readonly snapDecodeOut: SnapshotDecodeOut = {
+        convoysSunkDelta: 0,
+        convoysSunk: 0,
+        escalationTier: 0,
+        keyframeUpdated: false
+    };
     private eventHead = 0;
     private eventCount = 0;
 
@@ -246,13 +258,13 @@ export class BotClient {
                 hullPct: 100
             });
         }
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < MAX_FREIGHTERS; i++) {
             this.freighters.push({ idx: i, active: false, stateIdx: 3, x: 0, z: 0, headingRad: 0, hp: 0 });
         }
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < MAX_CORVETTES; i++) {
             this.corvettes.push({ idx: i, active: false, stateIdx: 3, x: 0, z: 0, headingRad: 0, hp: 0 });
         }
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < MAX_CATALINAS; i++) {
             this.catalinas.push({ idx: i, active: false, x: 0, y: 28, z: 0, headingRad: 0 });
         }
     }
@@ -329,6 +341,15 @@ export class BotClient {
             this.z -= Math.cos(this.headingRad) * speed * dt;
             const targetY = this.depthState === 0 ? 0 : this.depthState === 1 ? -15 : -50;
             this.y += (targetY - this.y) * Math.min(1, dt * 1.5);
+
+            // Simulação local da bateria conforme PROPULSION_MATRIX (marcada como batEstimated: true)
+            const depthKey = DEPTH_LABEL[this.depthState] ?? 'SURFACE';
+            const throttleKey = THROTTLE_STAGES[this.throttleIdx] ?? 'KF';
+            const batRate = PROPULSION_MATRIX[depthKey][throttleKey].batteryRatePctPerSec;
+            this.batteryPct = Math.max(0, Math.min(100, this.batteryPct + batRate * dt));
+            if (this.batteryPct <= 0 && this.depthState > 0) {
+                this.depthState = 0;
+            }
 
             // Separação física longitudinal 3×3 contra outros submarinos na mesma cota
             for (let i = 0; i < this.remoteSubs.length; i++) {
@@ -420,6 +441,10 @@ export class BotClient {
                     this.z = spawn.z;
                     this.headingRad = spawn.headingRad;
                     this.hullPct = 100;
+                    this.batteryPct = 100;
+                    this.ammoTorp = 14;
+                    this.ammoGun88 = 60;
+                    this.ammoFlak = 200;
                     this.spawnProtectTimer = MULTIPLAYER_SPAWN_PROTECTION_SEC;
                     this.flags |= SUB_FLAG_SPAWN_PROTECTED;
                     this.startLoop();
@@ -464,45 +489,23 @@ export class BotClient {
             case MSG_WORLD_SNAPSHOT:
             case MSG_WORLD_KEYFRAME: {
                 const isKeyframe = type === MSG_WORLD_KEYFRAME;
-                const epoch = r.readU8();
-                r.readU32(); // hostTimeMs
-                if (epoch < this.hostEpoch) return;
-                const fCount = r.readU8();
-                for (let i = 0; i < fCount && i < 8; i++) {
-                    const f = this.freighters[i];
-                    f.active = r.readU8() !== 0;
-                    f.stateIdx = r.readU8();
-                    f.x = r.readF32();
-                    f.z = r.readF32();
-                    f.headingRad = (r.readU16() / 65535) * TWO_PI;
-                    f.hp = r.readU8();
-                }
-                const cCount = r.readU8();
-                for (let i = 0; i < cCount && i < 4; i++) {
-                    const c = this.corvettes[i];
-                    c.active = r.readU8() !== 0;
-                    c.stateIdx = r.readU8();
-                    c.x = r.readF32();
-                    c.z = r.readF32();
-                    c.headingRad = (r.readU16() / 65535) * TWO_PI;
-                    c.hp = r.readU8();
-                }
-                const aCount = r.readU8();
-                for (let i = 0; i < aCount && i < 3; i++) {
-                    const a = this.catalinas[i];
-                    a.active = r.readU8() !== 0;
-                    a.x = r.readF32();
-                    a.y = r.readI16() * 0.1;
-                    a.z = r.readF32();
-                    a.headingRad = (r.readU16() / 65535) * TWO_PI;
-                }
-                if (isKeyframe && r.remaining() >= 3) {
-                    const newConvoysSunk = r.readU16();
-                    if (this.patrolActive && newConvoysSunk > this.convoysSunk) {
-                        this.patrolSunkEvents += newConvoysSunk - this.convoysSunk;
+                const ok = decodeWorldSnapshotPacket(
+                    r,
+                    isKeyframe,
+                    this.hostEpoch,
+                    this.convoysSunk,
+                    this.freighters,
+                    this.corvettes,
+                    this.catalinas,
+                    this.snapDecodeOut
+                );
+                if (!ok) return;
+                if (this.snapDecodeOut.keyframeUpdated) {
+                    if (this.patrolActive && this.snapDecodeOut.convoysSunkDelta > 0) {
+                        this.patrolSunkEvents += this.snapDecodeOut.convoysSunkDelta;
                     }
-                    this.convoysSunk = newConvoysSunk;
-                    this.escalationTier = r.readU8();
+                    this.convoysSunk = this.snapDecodeOut.convoysSunk;
+                    this.escalationTier = this.snapDecodeOut.escalationTier;
                 }
                 break;
             }
@@ -511,6 +514,12 @@ export class BotClient {
                 const kind = r.readU8();
                 const targetIdx = r.readU8();
                 const weapon = r.readU8();
+                if (this.patrolActive && senderSlot === this.slotId) {
+                    this.patrolHitsConfirmed++;
+                    if (this.patrolFirstHitSec === null) {
+                        this.patrolFirstHitSec = Math.round(((Date.now() - this.patrolStartMs) / 1000) * 10) / 10;
+                    }
+                }
                 this.pushEvent('HIT', `from=${senderSlot} kind=${kind} target=${targetIdx} w=${weapon}`);
                 break;
             }
@@ -520,6 +529,23 @@ export class BotClient {
                 const a = r.readU8();
                 const b = r.readU8();
                 const c = r.readU8();
+                if (
+                    this.patrolActive &&
+                    (ev === EVT_SHIP_SUNK || ev === EVT_CORVETTE_SUNK || ev === EVT_CATALINA_DOWN) &&
+                    a === this.slotId
+                ) {
+                    this.patrolSunkConfirmed++;
+                    this.patrolHitsConfirmedIndirect++;
+                    if (this.patrolFirstHitSec === null) {
+                        this.patrolFirstHitSec = Math.round(((Date.now() - this.patrolStartMs) / 1000) * 10) / 10;
+                    }
+                }
+                if (this.patrolActive && ev === EVT_SUB_DAMAGE && b === this.slotId) {
+                    this.patrolHitsConfirmedIndirect++;
+                    if (this.patrolFirstHitSec === null) {
+                        this.patrolFirstHitSec = Math.round(((Date.now() - this.patrolStartMs) / 1000) * 10) / 10;
+                    }
+                }
                 if (ev === EVT_SUB_DAMAGE && a === this.slotId) {
                     if (this.patrolActive) {
                         this.patrolHitsReceived++;
@@ -532,6 +558,10 @@ export class BotClient {
                         this.z = spawn.z;
                         this.headingRad = spawn.headingRad;
                         this.hullPct = 100;
+                        this.batteryPct = 100;
+                        this.ammoTorp = 14;
+                        this.ammoGun88 = 60;
+                        this.ammoFlak = 200;
                         this.flags &= ~(SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED);
                         this.spawnProtectTimer = MULTIPLAYER_SPAWN_PROTECTION_SEC;
                         this.flags |= SUB_FLAG_SPAWN_PROTECTED;
@@ -541,7 +571,7 @@ export class BotClient {
                 } else if (ev === EVT_HUNT_ON && a === this.slotId) {
                     this.flags |= SUB_FLAG_HUNTED;
                 }
-                this.pushEvent('STATE_EVENT', `code=${ev} a=${a} b=${b} c=${c}`);
+                this.pushEvent('STATE_EVENT', decodeStateEventSummary(ev, a, b, c));
                 break;
             }
             case MSG_HOST_TRANSFER: {
@@ -667,9 +697,20 @@ export class BotClient {
         targetIdx?: number;
         azDeg?: number;
         elevDeg?: number;
-    }): { fired: boolean; claimedHit: boolean } {
+    }): { fired: boolean; claimedHit: boolean; ammoLeft: { torp: number; gun88: number; flak: number } } {
         if (!this.ws || this.ws.readyState !== 1 || this.slotId < 0) {
-            return { fired: false, claimedHit: false };
+            return {
+                fired: false,
+                claimedHit: false,
+                ammoLeft: { torp: this.ammoTorp, gun88: this.ammoGun88, flak: this.ammoFlak }
+            };
+        }
+        if (args.weapon === 'TORPEDO') {
+            this.ammoTorp = Math.max(0, this.ammoTorp - 1);
+        } else if (args.weapon === 'GUN88') {
+            this.ammoGun88 = Math.max(0, this.ammoGun88 - 1);
+        } else if (args.weapon === 'FLAK_START') {
+            this.ammoFlak = Math.max(0, this.ammoFlak - 10);
         }
         const weaponCode =
             args.weapon === 'TORPEDO'
@@ -729,279 +770,18 @@ export class BotClient {
             this.ws.send(this.writer.finish());
             claimedHit = true;
         }
-        return { fired: true, claimedHit };
+        return {
+            fired: true,
+            claimedHit,
+            ammoLeft: { torp: this.ammoTorp, gun88: this.ammoGun88, flak: this.ammoFlak }
+        };
     }
 
     private stepAutoPatrol(dt: number): void {
-        if (this.patrolGunCd > 0) this.patrolGunCd -= dt;
-        if (this.patrolTorpCd > 0) this.patrolTorpCd -= dt;
-        if (this.patrolFlakCd > 0) this.patrolFlakCd -= dt;
-
-        if (this.hullPct < this.patrolMinHull) {
-            this.patrolMinHull = this.hullPct;
-        }
-        const distFromSpawn = Math.hypot(this.x - this.patrolSpawnX, this.z - this.patrolSpawnZ);
-        if (distFromSpawn > this.patrolMaxDist) {
-            this.patrolMaxDist = distFromSpawn;
-        }
-
-        if (!this.connected || Date.now() >= this.patrolEndMs) {
-            this.finishAutoPatrol();
-            return;
-        }
-
-        // Defesa aérea automática contra Catalina
-        if (this.depthState === 0) {
-            let bestCatIdx = -1;
-            let bestCatDist = 1450;
-            for (let i = 0; i < this.catalinas.length; i++) {
-                const a = this.catalinas[i];
-                if (!a.active) continue;
-                const d = Math.hypot(a.x - this.x, a.z - this.z);
-                if (d < bestCatDist) {
-                    bestCatDist = d;
-                    bestCatIdx = a.idx;
-                }
-            }
-            if (bestCatIdx >= 0 && bestCatDist <= 1400) {
-                if (this.patrolFlakCd <= 0) {
-                    const a = this.catalinas[bestCatIdx];
-                    const azDeg = (((Math.atan2(a.x - this.x, -(a.z - this.z)) * RAD_TO_DEG) % 360) + 360) % 360;
-                    const elevDeg = Math.atan2(a.y > 0 ? a.y : 34, Math.max(1, bestCatDist)) * RAD_TO_DEG;
-                    const res = this.fireWeapon({
-                        weapon: 'FLAK_START',
-                        targetKind: 'CATALINA',
-                        targetIdx: bestCatIdx,
-                        azDeg,
-                        elevDeg
-                    });
-                    if (res.fired) this.patrolShots++;
-                    if (res.claimedHit) this.patrolHitsClaimed++;
-                    this.patrolFlakCd = 3.0;
-                    this.patrolFlakOn = true;
-                }
-            } else if (this.patrolFlakOn) {
-                this.fireWeapon({ weapon: 'FLAK_STOP' });
-                this.patrolFlakOn = false;
-            }
-        } else if (this.patrolFlakOn) {
-            this.fireWeapon({ weapon: 'FLAK_STOP' });
-            this.patrolFlakOn = false;
-        }
-
-        // Seleção de alvo de superfície (Zero-GC)
-        let targetKind: 'AI_SHIP' | 'CORVETTE' | 'SUB' | null = null;
-        let targetIdx = -1;
-        let tx = 0;
-        let tz = 0;
-
-        if (this.patrolMode === 'friendly_fire_test') {
-            if (
-                this.patrolTargetIdx >= 0 &&
-                this.patrolTargetIdx < this.remoteSubs.length &&
-                this.patrolTargetIdx !== this.slotId &&
-                this.remoteSubs[this.patrolTargetIdx].connected
-            ) {
-                const m = this.remoteSubs[this.patrolTargetIdx];
-                targetKind = 'SUB';
-                targetIdx = m.slotId;
-                tx = m.x;
-                tz = m.z;
-            } else {
-                let bestD = Infinity;
-                for (let i = 0; i < this.remoteSubs.length; i++) {
-                    const m = this.remoteSubs[i];
-                    if (!m.connected || m.slotId === this.slotId) continue;
-                    const d = Math.hypot(m.x - this.x, m.z - this.z);
-                    if (d < bestD) {
-                        bestD = d;
-                        targetKind = 'SUB';
-                        targetIdx = m.slotId;
-                        tx = m.x;
-                        tz = m.z;
-                    }
-                }
-            }
-        } else if (this.patrolMode === 'attack_corvette') {
-            if (
-                this.patrolTargetIdx >= 0 &&
-                this.patrolTargetIdx < this.corvettes.length &&
-                this.corvettes[this.patrolTargetIdx].active &&
-                this.corvettes[this.patrolTargetIdx].hp > 0
-            ) {
-                const c = this.corvettes[this.patrolTargetIdx];
-                targetKind = 'CORVETTE';
-                targetIdx = c.idx;
-                tx = c.x;
-                tz = c.z;
-            } else {
-                let bestD = Infinity;
-                for (let i = 0; i < this.corvettes.length; i++) {
-                    const c = this.corvettes[i];
-                    if (!c.active || c.hp <= 0) continue;
-                    const d = Math.hypot(c.x - this.x, c.z - this.z);
-                    if (d < bestD) {
-                        bestD = d;
-                        targetKind = 'CORVETTE';
-                        targetIdx = c.idx;
-                        tx = c.x;
-                        tz = c.z;
-                    }
-                }
-                if (targetKind === null) {
-                    for (let i = 0; i < this.freighters.length; i++) {
-                        const f = this.freighters[i];
-                        if (!f.active || f.hp <= 0) continue;
-                        const d = Math.hypot(f.x - this.x, f.z - this.z);
-                        if (d < bestD) {
-                            bestD = d;
-                            targetKind = 'AI_SHIP';
-                            targetIdx = f.idx;
-                            tx = f.x;
-                            tz = f.z;
-                        }
-                    }
-                }
-                if (targetKind === null) {
-                    tx = 350;
-                    tz = 200;
-                }
-            }
-        } else if (this.patrolMode === 'patrol_lorient') {
-            let bestD = 1400;
-            for (let i = 0; i < this.corvettes.length; i++) {
-                const c = this.corvettes[i];
-                if (!c.active || c.hp <= 0) continue;
-                const d = Math.hypot(c.x - this.x, c.z - this.z);
-                if (d < bestD) {
-                    bestD = d;
-                    targetKind = 'CORVETTE';
-                    targetIdx = c.idx;
-                    tx = c.x;
-                    tz = c.z;
-                }
-            }
-            if (targetKind === null) {
-                for (let i = 0; i < this.freighters.length; i++) {
-                    const f = this.freighters[i];
-                    if (!f.active || f.hp <= 0) continue;
-                    const d = Math.hypot(f.x - this.x, f.z - this.z);
-                    if (d < bestD) {
-                        bestD = d;
-                        targetKind = 'AI_SHIP';
-                        targetIdx = f.idx;
-                        tx = f.x;
-                        tz = f.z;
-                    }
-                }
-            }
-            if (targetKind === null) {
-                tx = 1100;
-                tz = 450;
-            }
-        } else {
-            // hunt_convoy
-            if (
-                this.patrolTargetIdx >= 0 &&
-                this.patrolTargetIdx < this.freighters.length &&
-                this.freighters[this.patrolTargetIdx].active &&
-                this.freighters[this.patrolTargetIdx].hp > 0
-            ) {
-                const f = this.freighters[this.patrolTargetIdx];
-                targetKind = 'AI_SHIP';
-                targetIdx = f.idx;
-                tx = f.x;
-                tz = f.z;
-            } else {
-                let bestD = Infinity;
-                for (let i = 0; i < this.freighters.length; i++) {
-                    const f = this.freighters[i];
-                    if (!f.active || f.hp <= 0) continue;
-                    const d = Math.hypot(f.x - this.x, f.z - this.z);
-                    if (d < bestD) {
-                        bestD = d;
-                        targetKind = 'AI_SHIP';
-                        targetIdx = f.idx;
-                        tx = f.x;
-                        tz = f.z;
-                    }
-                }
-                if (targetKind === null) {
-                    for (let i = 0; i < this.corvettes.length; i++) {
-                        const c = this.corvettes[i];
-                        if (!c.active || c.hp <= 0) continue;
-                        const d = Math.hypot(c.x - this.x, c.z - this.z);
-                        if (d < bestD) {
-                            bestD = d;
-                            targetKind = 'CORVETTE';
-                            targetIdx = c.idx;
-                            tx = c.x;
-                            tz = c.z;
-                        }
-                    }
-                }
-            }
-        }
-
-        const dx = tx - this.x;
-        const dz = tz - this.z;
-        const targetDist = Math.hypot(dx, dz);
-
-        let dirX = targetDist > 1 ? dx / targetDist : 0;
-        let dirZ = targetDist > 1 ? dz / targetDist : -1;
-
-        // Evasão de colisão contra outros submarinos na mesma cota
-        for (let i = 0; i < this.remoteSubs.length; i++) {
-            const m = this.remoteSubs[i];
-            if (!m.connected || m.slotId === this.slotId || m.depthState !== this.depthState) continue;
-            const sx = this.x - m.x;
-            const sz = this.z - m.z;
-            const sd = Math.hypot(sx, sz);
-            if (sd > 0.1 && sd < SUB_AVOID_RADIUS_M) {
-                const w = (SUB_AVOID_RADIUS_M - sd) / SUB_AVOID_RADIUS_M;
-                dirX += (sx / sd) * w * 2.0;
-                dirZ += (sz / sd) * w * 2.0;
-            }
-        }
-
-        const desiredHeadingDeg = (((Math.atan2(dirX, -dirZ) * RAD_TO_DEG) % 360) + 360) % 360;
-        const currentHeadingDeg = (((this.headingRad * RAD_TO_DEG) % 360) + 360) % 360;
-        const angleDiff = ((desiredHeadingDeg - currentHeadingDeg + 540) % 360) - 180;
-
-        this.rudderDeg = Math.max(-35, Math.min(35, Math.round(angleDiff * 1.2)));
-        this.throttleIdx = targetDist > 450 ? 4 : targetDist > 220 ? 3 : 2;
-        this.depthState = this.hullPct < 40 ? 1 : 0;
-
-        if (targetKind !== null && targetIdx >= 0) {
-            const azDeg = (((Math.atan2(dx, -dz) * RAD_TO_DEG) % 360) + 360) % 360;
-            const targetDiff = ((azDeg - currentHeadingDeg + 540) % 360) - 180;
-            if (this.depthState === 0 && targetDist <= 1150 && this.patrolGunCd <= 0) {
-                const res = this.fireWeapon({
-                    weapon: 'GUN88',
-                    targetKind,
-                    targetIdx,
-                    azDeg,
-                    elevDeg: 10
-                });
-                if (res.fired) this.patrolShots++;
-                if (res.claimedHit) this.patrolHitsClaimed++;
-                this.patrolGunCd = 4.0;
-            }
-            if (targetDist <= 1050 && Math.abs(targetDiff) < 30 && this.patrolTorpCd <= 0) {
-                const res = this.fireWeapon({
-                    weapon: 'TORPEDO',
-                    targetKind,
-                    targetIdx,
-                    azDeg
-                });
-                if (res.fired) this.patrolShots++;
-                if (res.claimedHit) this.patrolHitsClaimed++;
-                this.patrolTorpCd = 8.0;
-            }
-        }
+        stepBotAutoPatrol(this as unknown as Parameters<typeof stepBotAutoPatrol>[0], dt);
     }
 
-    private finishAutoPatrol(): void {
+    public finishAutoPatrol(): void {
         if (!this.patrolActive && !this.patrolResolve) return;
         this.patrolActive = false;
         if (this.patrolFlakOn && this.ws && this.ws.readyState === 1 && this.slotId >= 0) {
@@ -1011,13 +791,27 @@ export class BotClient {
         const resolve = this.patrolResolve;
         this.patrolResolve = null;
         if (resolve) {
+            const avgEngageDistM =
+                this.patrolEngageDistCount > 0
+                    ? Math.round(this.patrolEngageDistSum / this.patrolEngageDistCount)
+                    : null;
+            const sunkTotal = Math.max(this.patrolSunkEvents, this.patrolSunkConfirmed);
+            const totalConfirmedHits = this.patrolHitsConfirmed + this.patrolHitsConfirmedIndirect;
             resolve({
                 mode: this.patrolMode,
                 sec: this.patrolDurationSec,
                 shots: this.patrolShots,
-                hits: this.patrolHitsClaimed,
+                claimedHits: this.patrolHitsClaimed,
+                confirmedHitsNet: totalConfirmedHits,
+                confirmedEvents: this.patrolHitsConfirmedIndirect,
+                confirmedHits: totalConfirmedHits,
+                hits: totalConfirmedHits,
                 dmgIn: this.patrolHitsReceived,
-                sunk: this.patrolSunkEvents,
+                sunk: sunkTotal,
+                confirmedSunk: this.patrolSunkConfirmed,
+                firstShotSec: this.patrolFirstShotSec,
+                firstHitSec: this.patrolFirstHitSec,
+                avgEngageDistM,
                 minHull: Math.round(this.patrolMinHull),
                 maxDist: Math.round(this.patrolMaxDist),
                 self: {
@@ -1027,6 +821,7 @@ export class BotClient {
                     hdg: Math.round(((this.headingRad * RAD_TO_DEG) % 360 + 360) % 360),
                     dep: DEPTH_LABEL[this.depthState] ?? 'SURFACE',
                     hull: Math.round(this.hullPct),
+                    bat: Math.round(this.batteryPct),
                     flg: this.flags
                 }
             });
@@ -1048,7 +843,8 @@ export class BotClient {
         this.patrolMode = args.mode ?? 'hunt_convoy';
         this.patrolTargetIdx = typeof args.targetIdx === 'number' ? Math.round(args.targetIdx) : -1;
         this.patrolDurationSec = durationSec;
-        this.patrolEndMs = Date.now() + durationSec * 1000;
+        this.patrolStartMs = Date.now();
+        this.patrolEndMs = this.patrolStartMs + durationSec * 1000;
         this.patrolSpawnX = this.x;
         this.patrolSpawnZ = this.z;
         this.patrolGunCd = 0;
@@ -1057,8 +853,15 @@ export class BotClient {
         this.patrolFlakOn = false;
         this.patrolShots = 0;
         this.patrolHitsClaimed = 0;
+        this.patrolHitsConfirmed = 0;
+        this.patrolHitsConfirmedIndirect = 0;
         this.patrolHitsReceived = 0;
         this.patrolSunkEvents = 0;
+        this.patrolSunkConfirmed = 0;
+        this.patrolFirstShotSec = null;
+        this.patrolFirstHitSec = null;
+        this.patrolEngageDistSum = 0;
+        this.patrolEngageDistCount = 0;
         this.patrolMinHull = this.hullPct;
         this.patrolMaxDist = 0;
         this.patrolActive = true;
@@ -1067,12 +870,13 @@ export class BotClient {
         });
     }
 
-    public getTacticalState(): Record<string, unknown> {
+    public getTacticalState(verbose = false): Record<string, unknown> {
+        const isDeep = this.depthState === 2;
         const subs = [];
         for (let i = 0; i < this.remoteSubs.length; i++) {
             const m = this.remoteSubs[i];
             if (!m.connected || m.slotId === this.slotId) continue;
-            subs.push({
+            const entry: Record<string, unknown> = {
                 slot: m.slotId,
                 cs: m.callsign,
                 d: Math.round(Math.hypot(m.x - this.x, m.z - this.z)),
@@ -1080,9 +884,11 @@ export class BotClient {
                 dep: DEPTH_LABEL[m.depthState] ?? 'SURFACE',
                 hull: Math.round(m.hullPct),
                 flg: m.flags
-            });
+            };
+            if (isDeep) entry.ghgBlind = isInGhgBlindZone(this.headingRad, this.x, this.z, m.x, m.z);
+            subs.push(entry);
         }
-        subs.sort((a, b) => a.d - b.d);
+        subs.sort((a, b) => (a.d as number) - (b.d as number));
 
         const frt = [];
         for (let i = 0; i < this.freighters.length; i++) {
@@ -1090,15 +896,17 @@ export class BotClient {
             if (!f.active || f.hp <= 0) continue;
             const d = Math.round(Math.hypot(f.x - this.x, f.z - this.z));
             if (d > TACTICAL_MAX_DIST_M) continue;
-            frt.push({
+            const entry: Record<string, unknown> = {
                 i: f.idx,
                 x: Math.round(f.x),
                 z: Math.round(f.z),
                 d,
                 hp: f.hp
-            });
+            };
+            if (isDeep) entry.ghgBlind = isInGhgBlindZone(this.headingRad, this.x, this.z, f.x, f.z);
+            frt.push(entry);
         }
-        frt.sort((a, b) => a.d - b.d);
+        frt.sort((a, b) => (a.d as number) - (b.d as number));
         if (frt.length > TACTICAL_MAX_ITEMS) frt.length = TACTICAL_MAX_ITEMS;
 
         const corv = [];
@@ -1107,15 +915,17 @@ export class BotClient {
             if (!c.active || c.hp <= 0) continue;
             const d = Math.round(Math.hypot(c.x - this.x, c.z - this.z));
             if (d > TACTICAL_MAX_DIST_M) continue;
-            corv.push({
+            const entry: Record<string, unknown> = {
                 i: c.idx,
                 x: Math.round(c.x),
                 z: Math.round(c.z),
                 d,
                 hp: c.hp
-            });
+            };
+            if (isDeep) entry.ghgBlind = isInGhgBlindZone(this.headingRad, this.x, this.z, c.x, c.z);
+            corv.push(entry);
         }
-        corv.sort((a, b) => a.d - b.d);
+        corv.sort((a, b) => (a.d as number) - (b.d as number));
         if (corv.length > TACTICAL_MAX_ITEMS) corv.length = TACTICAL_MAX_ITEMS;
 
         const cat = [];
@@ -1135,7 +945,8 @@ export class BotClient {
         cat.sort((a, b) => a.d - b.d);
         if (cat.length > TACTICAL_MAX_ITEMS) cat.length = TACTICAL_MAX_ITEMS;
 
-        const evCount = Math.min(this.eventCount, TACTICAL_MAX_EVENTS);
+        const maxEv = verbose ? TACTICAL_VERBOSE_EVENTS : TACTICAL_MAX_EVENTS;
+        const evCount = Math.min(this.eventCount, maxEv);
         const ev: string[] = [];
         for (let i = 0; i < evCount; i++) {
             const idx = (this.eventHead - evCount + i + MAX_EVENTS) % MAX_EVENTS;
@@ -1143,19 +954,60 @@ export class BotClient {
             ev.push(`${e.type}:${e.summary}`);
         }
         const spd = Math.round((THROTTLE_SPEED_MPS[this.throttleIdx] ?? 0) * 10) / 10;
+        const depthKey = DEPTH_LABEL[this.depthState] ?? 'SURFACE';
+        const throttleKey = THROTTLE_STAGES[this.throttleIdx] ?? 'KF';
+        const batRate = Math.round(PROPULSION_MATRIX[depthKey][throttleKey].batteryRatePctPerSec * 100) / 100;
+        const batDir = batRate > 0 ? 'charging' : batRate < 0 ? 'draining' : 'idle';
+        const decodedFlags = decodeSubFlags(this.flags, this.depthState, this.hullPct);
+        const prox = computeMinHullClearance(
+            this.x,
+            this.z,
+            this.headingRad,
+            this.depthState,
+            this.slotId,
+            this.remoteSubs,
+            this.freighters,
+            this.corvettes
+        );
+
+        const selfObj: Record<string, unknown> = {
+            slot: this.slotId,
+            x: Math.round(this.x),
+            z: Math.round(this.z),
+            hdg: Math.round(((this.headingRad * RAD_TO_DEG) % 360 + 360) % 360),
+            spd,
+            thr: this.throttleIdx,
+            rud: this.rudderDeg,
+            dep: DEPTH_LABEL[this.depthState] ?? 'SURFACE',
+            hull: Math.round(this.hullPct),
+            flood: Math.max(0, Math.round(100 - this.hullPct)),
+            bat: Math.round(this.batteryPct),
+            batRate,
+            batDir,
+            batEstimated: true,
+            ammo: { torp: this.ammoTorp, gun88: this.ammoGun88, flak: this.ammoFlak },
+            flg: this.flags
+        };
+        if (verbose) {
+            selfObj.flags = decodedFlags;
+        } else {
+            const activeFlags: string[] = [];
+            if (decodedFlags.spawnProtection) activeFlags.push('spawnProtection');
+            if (decodedFlags.periscope) activeFlags.push('periscope');
+            if (decodedFlags.renegade) activeFlags.push('renegade');
+            if (decodedFlags.hunted) activeFlags.push('hunted');
+            if (decodedFlags.sinking) activeFlags.push('sinking');
+            if (activeFlags.length > 0) selfObj.flags = activeFlags;
+        }
+
         return {
             ok: this.connected,
-            self: {
-                slot: this.slotId,
-                x: Math.round(this.x),
-                z: Math.round(this.z),
-                hdg: Math.round(((this.headingRad * RAD_TO_DEG) % 360 + 360) % 360),
-                spd,
-                thr: this.throttleIdx,
-                rud: this.rudderDeg,
-                dep: DEPTH_LABEL[this.depthState] ?? 'SURFACE',
-                hull: Math.round(this.hullPct),
-                flg: this.flags
+            self: selfObj,
+            prox: {
+                d: prox.minHullDistM,
+                kind: prox.nearestKind,
+                idx: prox.nearestIdx,
+                spawnWarn: prox.belowSpawnClearance
             },
             sunk: this.convoysSunk,
             tier: this.escalationTier,

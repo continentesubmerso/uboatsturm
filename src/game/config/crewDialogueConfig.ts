@@ -14,13 +14,11 @@ export const CREW_DIALOGUE_COLORS = {
 } as const;
 
 export const CREW_DIALOGUE = {
-    catalinaSpotted2km: ['LOOKOUT: Catalina at 2km', 'BRIDGE: Aircraft at 2km!'],
+    catalinaSpotted2km: ['LOOKOUT: Catalina inbound!', 'BRIDGE: Enemy aircraft spotted!'],
     catalinaSpotted1km: ['LOOKOUT: Catalina at 1km', 'BRIDGE: Catalina at 1km!'],
     airAttack: ['BRIDGE: Air attack inbound!'],
     catalinaAttack: ['BRIDGE: Catalina attack!'],
     batteryCritical: ['ENGINES: Battery < 10% — Surface!'],
-    corvetteSpotted1km: ['LOOKOUT: Corvette at 1km', 'BRIDGE: Corvette at 1km!'],
-    corvetteSpotted500m: ['LOOKOUT: Corvette at 500m', 'BRIDGE: Corvette at 500m!'],
     batteryWarning: ['ENGINES: Battery below 50%'],
     periscopeWake: ['BRIDGE: Periscope wake visible'],
     patrolBoundary: ['BRIDGE: Patrol boundary!'],
@@ -28,7 +26,6 @@ export const CREW_DIALOGUE = {
     torpedoHit: ['TORPEDO: Hit confirmed!'],
     deckGunHit: ['88mm: Hit confirmed!'],
     flakHit: ['20mm: Hit confirmed!'],
-    shipSunk: ['BRIDGE: Ship sunk!'],
     catalinaShotDown: ['BRIDGE: Catalina shot down!'],
     catalinaEvaded: ['BRIDGE: Catalina evaded'],
     catalinaSuppressed: ['BRIDGE: Catalina suppressed; maneuver'],
@@ -75,11 +72,8 @@ export const CREW_DIALOGUE = {
     deckGunMechCritical: ['88mm: Gun mechanically jammed!'],
     flakMechDamaged: ['20mm: Traverse damaged — slow slew'],
     flakMechCritical: ['20mm: Mount mechanically jammed!'],
-    containmentStarted: ['ENG: Damage containment started'],
-    containmentCompleted: ['ENG: Damage contained — safe to Lorient'],
     logbookMerchantSunk: ['LOGBOOK: Merchant sunk recorded'],
     logbookEscortOrAirSunk: ['LOGBOOK: Escort/aircraft kill recorded'],
-    logbookPatrolCommitted: ['LORIENT: Patrol logged in Kriegstagebuch'],
     escalationTierUp: ['BRIDGE: Admiralty reinforced sector escorts — stay alert!']
 } as const;
 
@@ -109,6 +103,18 @@ export function formatLookoutDialogue(
         ? twoLookouts ? '1km' : '500m'
         : twoLookouts ? '2km' : '1km';
     return `LOOKOUT: ${contact} ${cardinal} (${range})`;
+}
+
+export function formatHorizonSmokeDialogue(cardinalShort: string): string {
+    const cardinal =
+        cardinalShort === 'NORTHWEST' ? 'NW' :
+        cardinalShort === 'NORTHEAST' ? 'NE' :
+        cardinalShort === 'SOUTHEAST' ? 'SE' :
+        cardinalShort === 'SOUTHWEST' ? 'SW' :
+        cardinalShort === 'NORTH' ? 'N' :
+        cardinalShort === 'EAST' ? 'E' :
+        cardinalShort === 'SOUTH' ? 'S' : 'W';
+    return `LOOKOUT: Smoke on horizon ${cardinal}`;
 }
 
 const SUBSYSTEM_LABELS: Record<SubsystemId, string> = {

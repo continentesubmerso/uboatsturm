@@ -7,34 +7,41 @@
  * Também expõe `GET /rooms` (JSON) como fallback de polling para `Open Rooms`.
  */
 import http from 'node:http';
+import {
+    CODE_ALPHABET,
+    CALLSIGN_RE,
+    MSG_HELLO,
+    MSG_ROOM_LIST_SUBSCRIBE,
+    MSG_ROOM_LIST,
+    MSG_CREATE_ROOM,
+    MSG_JOIN,
+    MSG_JOIN_ACK,
+    MSG_PLAYER_META,
+    MSG_LEAVE,
+    MSG_SUB_STATE,
+    MSG_WORLD_SNAPSHOT,
+    MSG_WORLD_KEYFRAME,
+    MSG_FIRE,
+    MSG_HIT,
+    MSG_STATE_EVENT,
+    MSG_HOST_TRANSFER,
+    MSG_PING,
+    MULTIPLAYER_MAX_PLAYERS,
+    MAX_OPEN_ROOMS,
+    MAX_ROOMS,
+    SLOT_DEDICATED,
+    FIRE_PROXIMITY_RADIUS_SQ,
+    HOST_STALE_MS,
+    MEMBER_TIMEOUT_MS,
+    MAX_FRAME_BYTES,
+    MAX_CLIENT_FRAME_BYTES,
+    RATE_LIMIT_MSG_PER_SEC,
+    RATE_LIMIT_MAX_STRIKES
+} from '../dist/server/game/net/sharedConstants.js';
 
 const PORT = Number(process.env.PORT ?? 8080);
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-const MSG_HELLO = 0x01;
-const MSG_ROOM_LIST_SUBSCRIBE = 0x02;
-const MSG_ROOM_LIST = 0x03;
-const MSG_CREATE_ROOM = 0x04;
-const MSG_JOIN = 0x05;
-const MSG_JOIN_ACK = 0x06;
-const MSG_PLAYER_META = 0x07;
-const MSG_LEAVE = 0x08;
-const MSG_SUB_STATE = 0x10;
-const MSG_WORLD_SNAPSHOT = 0x11;
-const MSG_WORLD_KEYFRAME = 0x12;
-const MSG_FIRE = 0x20;
-const MSG_HIT = 0x21;
-const MSG_STATE_EVENT = 0x22;
-const MSG_HOST_TRANSFER = 0x30;
-const MSG_PING = 0x31;
-
-const MAX_PLAYERS = 5;
-const SLOT_DEDICATED = 0xff;
-const FIRE_PROXIMITY_RADIUS_SQ = 2200 * 2200;
-const HOST_STALE_MS = 5000;
-const MEMBER_TIMEOUT_MS = 20000;
+const MAX_PLAYERS = MULTIPLAYER_MAX_PLAYERS;
 const DEDICATED_TOKEN = process.env.RELAY_DEDICATED_TOKEN ?? '';
-const CALLSIGN_RE = /^[A-Za-z0-9]{1,15}$/;
 
 const rooms = new Map();
 const lobbySubscribers = new Set();
@@ -79,7 +86,7 @@ function buildOpenRoomsArray() {
             hostType: room.hostType ?? 0,
             status: players >= MAX_PLAYERS ? 1 : 0
         });
-        if (list.length >= 32) break;
+        if (list.length >= MAX_OPEN_ROOMS) break;
     }
     return list;
 }
@@ -233,6 +240,26 @@ function removeMember(ws) {
     ws._slotId = -1;
     if (!room) return;
 
+    if (slotId === SLOT_DEDICATED) {
+        if (room.dedicatedWs) {
+            room.dedicatedWs = null;
+        }
+        for (let i = 0; i < MAX_PLAYERS; i++) {
+            const m = room.members[i];
+            if (m && m.ws.readyState === 1) {
+                try {
+                    m.ws.close(1000, 'Dedicated host disconnected');
+                } catch {
+                    // ignore
+                }
+            }
+            room.members[i] = null;
+        }
+        rooms.delete(room.code);
+        scheduleLobbyBroadcast();
+        return;
+    }
+
     const departing = room.members[slotId];
     room.members[slotId] = null;
     if (departing) {
@@ -243,7 +270,7 @@ function removeMember(ws) {
     }
 
     const alive = room.members.filter(Boolean);
-    if (alive.length === 0) {
+    if (alive.length === 0 && !room.dedicatedWs) {
         rooms.delete(room.code);
         scheduleLobbyBroadcast();
         return;
@@ -280,18 +307,51 @@ async function main() {
         res.end('UBOAT Sturm Relay OK');
     });
 
-    const wss = new WebSocketServer({ server });
+    const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME_BYTES });
     wss.on('connection', (ws) => {
         ws.binaryType = 'arraybuffer';
         ws._roomCode = null;
         ws._slotId = -1;
         ws._isDedicated = false;
+        ws._rlWinStartMs = 0;
+        ws._rlMsgCount = 0;
+        ws._rlStrikes = 0;
 
         ws.on('message', (raw) => {
             const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
             if (bytes.byteLength < 4) return;
+            if (bytes.byteLength > MAX_FRAME_BYTES) {
+                ws.close(1009, 'Frame too large');
+                return;
+            }
+
+            const now = Date.now();
+            if (now - ws._rlWinStartMs >= 1000) {
+                if (ws._rlMsgCount <= RATE_LIMIT_MSG_PER_SEC) ws._rlStrikes = 0;
+                ws._rlWinStartMs = now;
+                ws._rlMsgCount = 0;
+            }
+            ws._rlMsgCount++;
+            if (ws._rlMsgCount > RATE_LIMIT_MSG_PER_SEC) {
+                if (ws._rlMsgCount === RATE_LIMIT_MSG_PER_SEC + 1) {
+                    ws._rlStrikes++;
+                    if (ws._rlStrikes >= RATE_LIMIT_MAX_STRIKES) {
+                        ws.close(1008, 'Rate limit exceeded');
+                    }
+                }
+                return;
+            }
+
             const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
             const type = dv.getUint8(0);
+            if (
+                type !== MSG_WORLD_SNAPSHOT &&
+                type !== MSG_WORLD_KEYFRAME &&
+                bytes.byteLength > MAX_CLIENT_FRAME_BYTES
+            ) {
+                ws.close(1009, 'Client frame too large');
+                return;
+            }
 
             if (type === MSG_HELLO && bytes.byteLength >= 22) {
                 const role = dv.getUint8(5);
@@ -328,8 +388,12 @@ async function main() {
             }
             if (type === MSG_CREATE_ROOM && bytes.byteLength >= 41) {
                 removeMember(ws);
+                if (rooms.size >= MAX_ROOMS) {
+                    sendJoinAck(ws, 1, 0, 0, 0);
+                    return;
+                }
                 const isPublic = dv.getUint8(4) !== 0;
-                const name = readAscii(dv, 5, 20).trim() || 'Patrol';
+                const name = readAscii(dv, 5, 20).replace(/[^A-Za-z0-9 ]/g, '').trim() || 'Patrol';
                 const callsign = readAscii(dv, 25, 15);
                 const emblemId = dv.getUint8(40);
                 if (!CALLSIGN_RE.test(callsign)) {
@@ -411,11 +475,13 @@ async function main() {
                 const room = ws._roomCode ? rooms.get(ws._roomCode) : null;
                 if (!room || ws._slotId !== room.hostSlot) return;
                 room.lastKeyframe = new Uint8Array(bytes);
+                broadcastRoom(room, bytes, ws);
                 return;
             }
             if (type === MSG_SUB_STATE) {
                 const room = ws._roomCode ? rooms.get(ws._roomCode) : null;
                 if (!room) return;
+                bytes[1] = ws._slotId & 0xff;
                 if (bytes.byteLength >= 12 && ws._slotId >= 0 && ws._slotId < MAX_PLAYERS) {
                     const m = room.members[ws._slotId];
                     const now = Date.now();
@@ -435,6 +501,7 @@ async function main() {
             if (type === MSG_FIRE) {
                 const room = ws._roomCode ? rooms.get(ws._roomCode) : null;
                 if (!room) return;
+                bytes[1] = ws._slotId & 0xff;
                 if (bytes.byteLength >= 18) {
                     const fx = dv.getFloat32(6, true);
                     const fz = dv.getFloat32(14, true);
@@ -450,12 +517,16 @@ async function main() {
                 broadcastRoom(room, bytes, ws);
                 return;
             }
-            if (
-                type === MSG_HIT ||
-                type === MSG_STATE_EVENT
-            ) {
+            if (type === MSG_HIT) {
                 const room = ws._roomCode ? rooms.get(ws._roomCode) : null;
                 if (!room) return;
+                bytes[1] = ws._slotId & 0xff;
+                broadcastRoom(room, bytes, ws);
+                return;
+            }
+            if (type === MSG_STATE_EVENT) {
+                const room = ws._roomCode ? rooms.get(ws._roomCode) : null;
+                if (!room || ws._slotId !== room.hostSlot) return;
                 broadcastRoom(room, bytes, ws);
             }
         });

@@ -33,7 +33,7 @@ interface CrewMember {
     shellProp?: Node3D;
 }
 
-export interface DeckCrewHost {
+interface DeckCrewHost {
     hullTiltNode: Node3D;
     gunGroup: Node3D;
     flakMountGroup: Node3D;
@@ -56,7 +56,132 @@ export interface DeckCrewHost {
     localToWorld(x: number, y: number, z: number): { x: number; y: number; z: number };
 }
 
-const CREW_SCALE = 0.805;
+export const CREW_SCALE = 0.805;
+
+export interface DeckCrewRig {
+    root: Node3D;
+    upperBody: Node3D;
+    leftArm: Node3D;
+    rightArm: Node3D;
+    leftLeg: Node3D;
+    rightLeg: Node3D;
+    shellProp?: Node3D;
+}
+
+export function buildDeckCrewRig(
+    id: CrewStationId,
+    role: CrewRole,
+    index: number,
+    maxDrawDist: number,
+    includeShellProp: boolean
+): DeckCrewRig {
+    const uniformColor =
+        role === 'lookout'
+            ? index === 0
+                ? 0x354752
+                : 0x3e4f5b
+            : role === 'flak'
+              ? 0x46545e
+              : index === 0
+                ? 0x42515c
+                : 0x4b565e;
+    const root = new Node3D(null).setScale(CREW_SCALE);
+    const leftLeg = new Node3D(null).setPosition(-0.2, 0.82, 0.02);
+    const rightLeg = new Node3D(null).setPosition(0.2, 0.82, 0.02);
+    leftLeg.add(
+        new Node3D('viic-unit-box', 0x252c31)
+            .setPosition(0, -0.38, 0)
+            .setScale(0.26, 0.82, 0.3)
+    );
+    rightLeg.add(
+        new Node3D('viic-unit-box', 0x252c31)
+            .setPosition(0, -0.38, 0)
+            .setScale(0.26, 0.82, 0.3)
+    );
+    const upperBody = new Node3D(null).setPosition(0, 0.98, 0);
+    const torso = new Node3D('viic-unit-box', uniformColor)
+        .setPosition(0, 0.57, 0)
+        .setScale(0.72, 1.12, 0.46);
+    const head = new Node3D('viic-cyl-8', 0xcaa783)
+        .setPosition(0, 1.47, 0)
+        .setScale(0.32, 0.38, 0.32);
+    const cap = new Node3D('viic-cyl-8', 0x242d34)
+        .setPosition(0, 1.66, -0.02)
+        .setScale(0.34, 0.12, 0.36);
+    const leftArm = new Node3D(null).setPosition(-0.43, 0.8, -0.02);
+    const rightArm = new Node3D(null).setPosition(0.43, 0.8, -0.02);
+    leftArm.add(
+        new Node3D('viic-unit-box', uniformColor)
+            .setPosition(0, -0.3, 0)
+            .setScale(0.22, 0.68, 0.24)
+    );
+    rightArm.add(
+        new Node3D('viic-unit-box', uniformColor)
+            .setPosition(0, -0.3, 0)
+            .setScale(0.22, 0.68, 0.24)
+    );
+    const upperParts = [torso, head, cap, leftArm, rightArm];
+    if (role === 'lookout') {
+        upperParts.push(
+            new Node3D('viic-unit-box', 0x778893)
+                .setPosition(-0.16, 1.44, -0.34)
+                .setScale(0.16, 0.15, 0.25),
+            new Node3D('viic-unit-box', 0x778893)
+                .setPosition(0.16, 1.44, -0.34)
+                .setScale(0.16, 0.15, 0.25),
+            new Node3D('viic-unit-box', 0x77d7e8)
+                .setPosition(-0.16, 1.44, -0.49)
+                .setScale(0.1, 0.1, 0.06),
+            new Node3D('viic-unit-box', 0x77d7e8)
+                .setPosition(0.16, 1.44, -0.49)
+                .setScale(0.1, 0.1, 0.06)
+        );
+    }
+    let shellProp: Node3D | undefined;
+    if (includeShellProp && id === 'gunner_loader') {
+        shellProp = new Node3D(null).setPosition(0, 0.42, -0.48);
+        shellProp.add([
+            new Node3D('viic-cyl-8', 0xd8ad48)
+                .setPosition(0, 0, 0.15)
+                .setScale(0.115, 0.56, 0.115)
+                .setRotation(Math.PI * 0.5, 0, 0),
+            new Node3D('viic-cone-8', 0x46525c)
+                .setPosition(0, 0, -0.25)
+                .setScale(0.11, 0.34, 0.11)
+                .setRotation(-Math.PI * 0.5, 0, 0),
+            new Node3D('viic-cyl-8', 0xf2ca52)
+                .setPosition(0, 0, -0.41)
+                .setScale(0.055, 0.1, 0.055)
+                .setRotation(Math.PI * 0.5, 0, 0)
+        ]);
+        shellProp.visible = false;
+        upperParts.push(shellProp);
+    } else if (includeShellProp && id === 'flak_loader') {
+        shellProp = new Node3D(null).setPosition(0, 0.34, -0.34);
+        shellProp.add([
+            new Node3D('viic-unit-box', 0x4c5860)
+                .setPosition(0, 0, 0)
+                .setScale(0.35, 0.42, 0.18),
+            new Node3D('viic-unit-box', 0x9a8457)
+                .setPosition(0.18, 0.18, -0.02)
+                .setScale(0.12, 0.28, 0.16)
+        ]);
+        shellProp.visible = false;
+        upperParts.push(shellProp);
+    }
+    upperBody.add(upperParts);
+    root.maxDrawDist = maxDrawDist;
+    root.add([leftLeg, rightLeg, upperBody]);
+    return {
+        root,
+        upperBody,
+        leftArm,
+        rightArm,
+        leftLeg,
+        rightLeg,
+        shellProp
+    };
+}
 const GUN_MOUNT_Y = 1.52;
 const GUN_MOUNT_Z = -10.8;
 const FLAK_MOUNT_X = 0;
@@ -431,106 +556,9 @@ export class DeckCrewSystem {
         stationYaw: number
     ): CrewMember {
         const [stationX, stationY, stationZ] = station;
-        const uniformColor =
-            role === 'lookout'
-                ? index === 0
-                    ? 0x354752
-                    : 0x3e4f5b
-                : role === 'flak'
-                  ? 0x46545e
-                  : index === 0
-                    ? 0x42515c
-                    : 0x4b565e;
-        const root = new Node3D(null)
-            .setPosition(stationX, stationY, stationZ)
-            .setScale(CREW_SCALE);
-        const leftLeg = new Node3D(null).setPosition(-0.2, 0.82, 0.02);
-        const rightLeg = new Node3D(null).setPosition(0.2, 0.82, 0.02);
-        leftLeg.add(
-            new Node3D('viic-unit-box', 0x252c31)
-                .setPosition(0, -0.38, 0)
-                .setScale(0.26, 0.82, 0.3)
-        );
-        rightLeg.add(
-            new Node3D('viic-unit-box', 0x252c31)
-                .setPosition(0, -0.38, 0)
-                .setScale(0.26, 0.82, 0.3)
-        );
-        const upperBody = new Node3D(null).setPosition(0, 0.98, 0);
-        const torso = new Node3D('viic-unit-box', uniformColor)
-            .setPosition(0, 0.57, 0)
-            .setScale(0.72, 1.12, 0.46);
-        const head = new Node3D('viic-cyl-8', 0xcaa783)
-            .setPosition(0, 1.47, 0)
-            .setScale(0.32, 0.38, 0.32);
-        const cap = new Node3D('viic-cyl-8', 0x242d34)
-            .setPosition(0, 1.66, -0.02)
-            .setScale(0.34, 0.12, 0.36);
-        const leftArm = new Node3D(null).setPosition(-0.43, 0.8, -0.02);
-        const rightArm = new Node3D(null).setPosition(0.43, 0.8, -0.02);
-        leftArm.add(
-            new Node3D('viic-unit-box', uniformColor)
-                .setPosition(0, -0.3, 0)
-                .setScale(0.22, 0.68, 0.24)
-        );
-        rightArm.add(
-            new Node3D('viic-unit-box', uniformColor)
-                .setPosition(0, -0.3, 0)
-                .setScale(0.22, 0.68, 0.24)
-        );
-        const upperParts = [torso, head, cap, leftArm, rightArm];
-        if (role === 'lookout') {
-            upperParts.push(
-                new Node3D('viic-unit-box', 0x778893)
-                    .setPosition(-0.16, 1.44, -0.34)
-                    .setScale(0.16, 0.15, 0.25),
-                new Node3D('viic-unit-box', 0x778893)
-                    .setPosition(0.16, 1.44, -0.34)
-                    .setScale(0.16, 0.15, 0.25),
-                new Node3D('viic-unit-box', 0x77d7e8)
-                    .setPosition(-0.16, 1.44, -0.49)
-                    .setScale(0.1, 0.1, 0.06),
-                new Node3D('viic-unit-box', 0x77d7e8)
-                    .setPosition(0.16, 1.44, -0.49)
-                    .setScale(0.1, 0.1, 0.06)
-            );
-        }
-        let shellProp: Node3D | undefined;
-        if (id === 'gunner_loader') {
-            shellProp = new Node3D(null).setPosition(0, 0.42, -0.48);
-            shellProp.add([
-                new Node3D('viic-cyl-8', 0xd8ad48)
-                    .setPosition(0, 0, 0.15)
-                    .setScale(0.115, 0.56, 0.115)
-                    .setRotation(Math.PI * 0.5, 0, 0),
-                new Node3D('viic-cone-8', 0x46525c)
-                    .setPosition(0, 0, -0.25)
-                    .setScale(0.11, 0.34, 0.11)
-                    .setRotation(-Math.PI * 0.5, 0, 0),
-                new Node3D('viic-cyl-8', 0xf2ca52)
-                    .setPosition(0, 0, -0.41)
-                    .setScale(0.055, 0.1, 0.055)
-                    .setRotation(Math.PI * 0.5, 0, 0)
-            ]);
-            shellProp.visible = false;
-            upperParts.push(shellProp);
-        } else if (id === 'flak_loader') {
-            shellProp = new Node3D(null).setPosition(0, 0.34, -0.34);
-            shellProp.add([
-                new Node3D('viic-unit-box', 0x4c5860)
-                    .setPosition(0, 0, 0)
-                    .setScale(0.35, 0.42, 0.18),
-                new Node3D('viic-unit-box', 0x9a8457)
-                    .setPosition(0.18, 0.18, -0.02)
-                    .setScale(0.12, 0.28, 0.16)
-            ]);
-            shellProp.visible = false;
-            upperParts.push(shellProp);
-        }
-        upperBody.add(upperParts);
-        root.maxDrawDist = 230;
-        root.add([leftLeg, rightLeg, upperBody]);
-        this.host.hullTiltNode.add(root);
+        const rig = buildDeckCrewRig(id, role, index, 230, true);
+        rig.root.setPosition(stationX, stationY, stationZ);
+        this.host.hullTiltNode.add(rig.root);
         return {
             id,
             role,
@@ -544,13 +572,13 @@ export class DeckCrewSystem {
             startX: stationX,
             startY: stationY,
             startZ: stationZ,
-            root,
-            upperBody,
-            leftArm,
-            rightArm,
-            leftLeg,
-            rightLeg,
-            shellProp
+            root: rig.root,
+            upperBody: rig.upperBody,
+            leftArm: rig.leftArm,
+            rightArm: rig.rightArm,
+            leftLeg: rig.leftLeg,
+            rightLeg: rig.rightLeg,
+            shellProp: rig.shellProp
         };
     }
 

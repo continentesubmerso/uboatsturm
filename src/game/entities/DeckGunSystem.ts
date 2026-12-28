@@ -3,6 +3,7 @@ import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
 import { Effects3D } from '../engine3d/Effects3D';
 import { buildEllipticalHullZ } from '../engine3d/Geometry3D';
 import type { DeckGunFireRequest } from '../GameTypes';
+import { testSubHullCircleHit } from '../net/MultiplayerRules';
 import type { ShipHitResult } from './TargetShip3D';
 import type { ObstacleCircle } from './TorpedoSystem';
 
@@ -308,7 +309,8 @@ export class DeckGunSystem {
         obstacles: ObstacleCircle[],
         onShipHit?: (res: ShipHitResult, x: number, z: number) => void,
         onWaterSplash?: (x: number, z: number) => void,
-        onObstacleHit?: (x: number, z: number) => void
+        onObstacleHit?: (x: number, z: number) => void,
+        localSub?: { x: number; y: number; z: number; headingRad: number; depthM: number }
     ): void {
         for (let i = 0; i < this.pool.length; i++) {
             const s = this.pool[i];
@@ -364,6 +366,17 @@ export class DeckGunSystem {
                 }
             }
             if (hitObstacle) continue;
+
+            if (
+                s.visualOnly &&
+                localSub &&
+                localSub.depthM < 2.0 &&
+                y <= localSub.y + 4.5 &&
+                testSubHullCircleHit(x, z, localSub.x, localSub.z, localSub.headingRad, 4.4)
+            ) {
+                this.deactivate(s);
+                continue;
+            }
 
             const waterY = this.world.getWaveHeightAt(x, z);
             if (y <= waterY || s.age >= s.flightTime) {

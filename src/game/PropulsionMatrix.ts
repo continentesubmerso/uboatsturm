@@ -185,7 +185,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
         AK: {
             propulsion: 'ELECTRIC',
             speedCeilingFactor: 0.5,
-            batteryRatePctPerSec: -2.15,
+            batteryRatePctPerSec: -1.6,
             dieselSmoke: 0,
             surfaceWake: 0,
             periscopeWake: true,
@@ -248,7 +248,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
         AK: {
             propulsion: 'ELECTRIC',
             speedCeilingFactor: 0.42,
-            batteryRatePctPerSec: -2.1,
+            batteryRatePctPerSec: -1.6,
             dieselSmoke: 0,
             surfaceWake: 0,
             periscopeWake: false,

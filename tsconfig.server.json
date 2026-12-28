@@ -14,11 +14,18 @@
     "include": [
         "src/server/RoomLogic.ts",
         "src/server/mcp/BotClient.ts",
+        "src/server/mcp/BotPacketCodec.ts",
+        "src/server/mcp/BotAutoPatrol.ts",
         "src/server/mcp/uboatMcpServer.ts",
+        "src/game/net/sharedConstants.ts",
         "src/game/net/protocol.ts",
         "src/game/net/MultiplayerRules.ts",
+        "src/game/PropulsionMatrix.ts",
         "src/game/core/MathUtil.ts",
         "src/game/engine3d/WaveField.ts",
-        "src/game/entities/AtlanticGeography.ts"
+        "src/game/entities/AtlanticGeography.ts",
+        "src/game/world/TheaterConfig.ts",
+        "src/game/world/NorthAtlanticTheater.ts",
+        "src/game/systems/EncounterProgressionRules.ts"
     ]
 }

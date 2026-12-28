@@ -23,3 +23,49 @@ dist-ssr
 *.sln
 *.sw?
 *.zip
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+wrangler.local.toml
+
+# Keys & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Cloudflare Wrangler / Miniflare
+.wrangler/
+
+# Build, cache & test outputs
+build/
+*.tsbuildinfo
+coverage/
+.nyc_output/
+.vite/
+.cache/
+
+# Temp, backups, dumps & notebooks
+tmp/
+temp/
+*.tmp
+*.bak
+*.orig
+*.heapsnapshot
+*.cpuprofile
+.ipynb_checkpoints/
+
+# OS, editors & local agent/MCP configs
+Thumbs.db
+Desktop.ini
+._*
+*~
+.claude/
+.cursor/
+.gemini/
+.mcp.json

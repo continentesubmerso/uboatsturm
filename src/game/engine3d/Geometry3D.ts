@@ -298,3 +298,233 @@ export function buildSectorFanXZ(
 
     return acc.build();
 }
+
+
+export interface CoastTerrainOptions {
+    yBottom: number;
+    shoreTopY: number;
+    baseTopY: number;
+    reliefAmp: number;
+    shoreInsetM: number;
+    upperInsetM: number;
+}
+
+/**
+ * Gera duas malhas low-poly flat-shaded para polígonos costeiros:
+ * - `shore`: talude/chanfro inclinado da base submersa (`yBottom`) até `shoreTopY`,
+ *   cruzando a linha d'água suavemente sem paredão vertical de 90°.
+ * - `top`: encosta superior de `shoreTopY` até `h(wx, wz)` + platô triangularizado
+ *   por ear-clipping com relevo procedural determinístico por coordenada mundial.
+ * Executado uma única vez na inicialização (Zero-GC no loop principal).
+ */
+export function buildCoastTerrainMeshes(
+    xz: Float32Array,
+    worldCenterX: number,
+    worldCenterZ: number,
+    options: CoastTerrainOptions
+): { shore: MeshGeometryData; top: MeshGeometryData } {
+    const shoreAcc = new TriangleAccumulator();
+    const topAcc = new TriangleAccumulator();
+    const rawCount = Math.floor(xz.length / 2);
+    if (rawCount < 3) {
+        return { shore: shoreAcc.build(), top: topAcc.build() };
+    }
+
+    const maxVerts = 600;
+    const step = rawCount > maxVerts ? Math.ceil(rawCount / maxVerts) : 1;
+    const count = step === 1 ? rawCount : Math.ceil(rawCount / step);
+
+    const ptsX = new Float64Array(count);
+    const ptsZ = new Float64Array(count);
+    let area2 = 0;
+    for (let i = 0; i < count; i++) {
+        const srcIdx = Math.min(i * step, rawCount - 1);
+        const nextIdx = Math.min(((i + 1) % count) * step, rawCount - 1);
+        const xi = xz[srcIdx * 2];
+        const zi = xz[srcIdx * 2 + 1];
+        const xj = xz[nextIdx * 2];
+        const zj = xz[nextIdx * 2 + 1];
+        area2 += xi * zj - xj * zi;
+    }
+
+    const reverse = area2 < 0;
+    for (let i = 0; i < count; i++) {
+        const dstIdx = reverse ? count - 1 - i : i;
+        const srcIdx = Math.min(dstIdx * step, rawCount - 1);
+        ptsX[i] = xz[srcIdx * 2];
+        ptsZ[i] = xz[srcIdx * 2 + 1];
+    }
+
+    const { yBottom, shoreTopY, baseTopY, reliefAmp, shoreInsetM } = options;
+
+    const baseX = new Float64Array(count);
+    const baseZ = new Float64Array(count);
+    const upperY = new Float64Array(count);
+
+    const sampleHeight = (rx: number, rz: number): number => {
+        const wx = worldCenterX + rx;
+        const wz = worldCenterZ + rz;
+        const oct1 = Math.sin(wx * 0.011 + wz * 0.0085) * 0.55;
+        const oct2 = Math.cos(wx * 0.027 - wz * 0.023) * 0.3;
+        const ridge = Math.sin((wx + wz) * 0.0055) * 0.35;
+        const h = baseTopY + (oct1 + oct2 + ridge) * reliefAmp;
+        return h < shoreTopY + 1.2 ? shoreTopY + 1.2 : h;
+    };
+
+    for (let i = 0; i < count; i++) {
+        const prev = (i + count - 1) % count;
+        const next = (i + 1) % count;
+
+        const e1x = ptsX[i] - ptsX[prev];
+        const e1z = ptsZ[i] - ptsZ[prev];
+        const len1 = Math.hypot(e1x, e1z);
+
+        const e2x = ptsX[next] - ptsX[i];
+        const e2z = ptsZ[next] - ptsZ[i];
+        const len2 = Math.hypot(e2x, e2z);
+
+        // Normal externa da aresta CCW no plano XZ: (+dz, -dx)
+        const n1x = len1 > 1e-6 ? e1z / len1 : 0;
+        const n1z = len1 > 1e-6 ? -e1x / len1 : 0;
+        const n2x = len2 > 1e-6 ? e2z / len2 : 0;
+        const n2z = len2 > 1e-6 ? -e2x / len2 : 0;
+
+        let bx = n1x + n2x;
+        let bz = n1z + n2z;
+        const bLen = Math.hypot(bx, bz);
+        if (bLen > 1e-5) {
+            bx /= bLen;
+            bz /= bLen;
+        } else {
+            bx = n1x;
+            bz = n1z;
+        }
+
+        const minEdge = Math.min(len1 > 1e-6 ? len1 : len2, len2 > 1e-6 ? len2 : len1);
+        const flare = Math.min(shoreInsetM, minEdge * 0.35);
+
+        baseX[i] = ptsX[i] + bx * flare;
+        baseZ[i] = ptsZ[i] + bz * flare;
+        upperY[i] = sampleHeight(ptsX[i], ptsZ[i]);
+    }
+
+    for (let i = 0; i < count; i++) {
+        const j = (i + 1) % count;
+        shoreAcc.addQuad(
+            baseX[i], yBottom, baseZ[i],
+            ptsX[i], shoreTopY, ptsZ[i],
+            ptsX[j], shoreTopY, ptsZ[j],
+            baseX[j], yBottom, baseZ[j]
+        );
+        topAcc.addQuad(
+            ptsX[i], shoreTopY, ptsZ[i],
+            ptsX[i], upperY[i], ptsZ[i],
+            ptsX[j], upperY[j], ptsZ[j],
+            ptsX[j], shoreTopY, ptsZ[j]
+        );
+    }
+
+    const indices: number[] = [];
+    for (let i = 0; i < count; i++) indices.push(i);
+
+    const pointInTri = (
+        px: number,
+        pz: number,
+        ax: number,
+        az: number,
+        bx: number,
+        bz: number,
+        cx: number,
+        cz: number
+    ): boolean => {
+        const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+        const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+        if (px < minX || px > maxX) return false;
+        const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+        const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+        if (pz < minZ || pz > maxZ) return false;
+        const c1 = (bx - ax) * (pz - az) - (bz - az) * (px - ax);
+        const c2 = (cx - bx) * (pz - bz) - (cz - bz) * (px - bx);
+        const c3 = (ax - cx) * (pz - cz) - (az - cz) * (px - cx);
+        return c1 >= -1e-7 && c2 >= -1e-7 && c3 >= -1e-7;
+    };
+
+    let guard = count * count;
+    while (indices.length > 3 && guard-- > 0) {
+        let clipped = false;
+        const m = indices.length;
+        for (let i = 0; i < m; i++) {
+            const ia = indices[(i + m - 1) % m];
+            const ib = indices[i];
+            const ic = indices[(i + 1) % m];
+            const ax = ptsX[ia];
+            const az = ptsZ[ia];
+            const bx = ptsX[ib];
+            const bz = ptsZ[ib];
+            const cx = ptsX[ic];
+            const cz = ptsZ[ic];
+
+            const cross = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+            if (cross <= 1e-9) continue;
+
+            let hasInside = false;
+            for (let k = 0; k < m; k++) {
+                const ik = indices[k];
+                if (ik === ia || ik === ib || ik === ic) continue;
+                if (pointInTri(ptsX[ik], ptsZ[ik], ax, az, bx, bz, cx, cz)) {
+                    hasInside = true;
+                    break;
+                }
+            }
+            if (hasInside) continue;
+
+            topAcc.addTriangle(
+                ax, upperY[ia], az,
+                cx, upperY[ic], cz,
+                bx, upperY[ib], bz
+            );
+            indices.splice(i, 1);
+            clipped = true;
+            break;
+        }
+        if (!clipped) {
+            // Fallback: se algum vértice quase degenerado travar o ear-clipping, fecha a menor orelha convexa
+            let bestIdx = 0;
+            let bestCross = Infinity;
+            for (let i = 0; i < m; i++) {
+                const ia = indices[(i + m - 1) % m];
+                const ib = indices[i];
+                const ic = indices[(i + 1) % m];
+                const cross =
+                    (ptsX[ib] - ptsX[ia]) * (ptsZ[ic] - ptsZ[ia]) -
+                    (ptsZ[ib] - ptsZ[ia]) * (ptsX[ic] - ptsX[ia]);
+                if (cross > 0 && cross < bestCross) {
+                    bestCross = cross;
+                    bestIdx = i;
+                }
+            }
+            const ia = indices[(bestIdx + m - 1) % m];
+            const ib = indices[bestIdx];
+            const ic = indices[(bestIdx + 1) % m];
+            topAcc.addTriangle(
+                ptsX[ia], upperY[ia], ptsZ[ia],
+                ptsX[ic], upperY[ic], ptsZ[ic],
+                ptsX[ib], upperY[ib], ptsZ[ib]
+            );
+            indices.splice(bestIdx, 1);
+        }
+    }
+
+    if (indices.length === 3) {
+        const ia = indices[0];
+        const ib = indices[1];
+        const ic = indices[2];
+        topAcc.addTriangle(
+            ptsX[ia], upperY[ia], ptsZ[ia],
+            ptsX[ic], upperY[ic], ptsZ[ic],
+            ptsX[ib], upperY[ib], ptsZ[ib]
+        );
+    }
+
+    return { shore: shoreAcc.build(), top: topAcc.build() };
+}

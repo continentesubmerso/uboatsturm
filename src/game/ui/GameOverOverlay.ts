@@ -67,8 +67,6 @@ export class GameOverOverlay extends Phaser.GameObjects.Container {
             .setOrigin(0.5);
 
         this.btnBg.on(Phaser.Input.Events.GAMEOBJECT_POINTER_UP, onRestart);
-        this.blocker.on(Phaser.Input.Events.GAMEOBJECT_POINTER_UP, onRestart);
-
         this.add([
             this.blocker,
             this.bg,

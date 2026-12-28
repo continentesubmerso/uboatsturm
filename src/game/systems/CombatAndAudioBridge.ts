@@ -457,6 +457,13 @@ export class CombatAndAudioBridge {
         });
     }
 
+    public resetForRespawn(): void {
+        this.patrolLossRecorded = false;
+        this.groundingDamageCooldown = 0;
+        this.flakHitMessageCooldown = 0;
+        this.corvetteSonarTimer = 0;
+    }
+
     public handleSubmarineLoss(): void {
         if (this.patrolLossRecorded) return;
         this.patrolLossRecorded = true;
