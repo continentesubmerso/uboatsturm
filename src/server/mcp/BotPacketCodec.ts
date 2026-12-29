@@ -7,6 +7,7 @@ import {
     EVT_CORVETTE_SUNK,
     EVT_FF_WARNING,
     EVT_HUNT_ON,
+    EVT_PLAYER_RESPAWN,
     EVT_RENEGADE_ON,
     EVT_SHIP_SUNK,
     EVT_SUB_DAMAGE,
@@ -73,40 +74,72 @@ export function decodeWorldSnapshotPacket(
     catalinas: CatalinaEntry[],
     out: SnapshotDecodeOut
 ): boolean {
+    if (r.remaining() < 6) return false;
     const epoch = r.readU8();
     r.readU32(); // hostTimeMs
-    if (epoch < hostEpoch) return false;
+    if (((epoch - hostEpoch) & 0xff) >= 128) return false;
 
     const fCount = r.readU8();
-    for (let i = 0; i < fCount && i < freighters.length; i++) {
-        const f = freighters[i];
-        f.active = r.readU8() !== 0;
-        f.stateIdx = r.readU8();
-        f.x = r.readF32();
-        f.z = r.readF32();
-        f.headingRad = (r.readU16() / 65535) * TWO_PI;
-        f.hp = r.readU8();
+    for (let i = 0; i < fCount; i++) {
+        if (r.remaining() < 13) return false;
+        if (i < freighters.length) {
+            const f = freighters[i];
+            f.active = r.readU8() !== 0;
+            f.stateIdx = r.readU8();
+            f.x = r.readF32();
+            f.z = r.readF32();
+            f.headingRad = (r.readU16() / 65535) * TWO_PI;
+            f.hp = r.readU8();
+        } else {
+            r.readU8();
+            r.readU8();
+            r.readF32();
+            r.readF32();
+            r.readU16();
+            r.readU8();
+        }
     }
 
+    if (r.remaining() < 1) return false;
     const cCount = r.readU8();
-    for (let i = 0; i < cCount && i < corvettes.length; i++) {
-        const c = corvettes[i];
-        c.active = r.readU8() !== 0;
-        c.stateIdx = r.readU8();
-        c.x = r.readF32();
-        c.z = r.readF32();
-        c.headingRad = (r.readU16() / 65535) * TWO_PI;
-        c.hp = r.readU8();
+    for (let i = 0; i < cCount; i++) {
+        if (r.remaining() < 13) return false;
+        if (i < corvettes.length) {
+            const c = corvettes[i];
+            c.active = r.readU8() !== 0;
+            c.stateIdx = r.readU8();
+            c.x = r.readF32();
+            c.z = r.readF32();
+            c.headingRad = (r.readU16() / 65535) * TWO_PI;
+            c.hp = r.readU8();
+        } else {
+            r.readU8();
+            r.readU8();
+            r.readF32();
+            r.readF32();
+            r.readU16();
+            r.readU8();
+        }
     }
 
+    if (r.remaining() < 1) return false;
     const aCount = r.readU8();
-    for (let i = 0; i < aCount && i < catalinas.length; i++) {
-        const a = catalinas[i];
-        a.active = r.readU8() !== 0;
-        a.x = r.readF32();
-        a.y = r.readI16() * 0.1;
-        a.z = r.readF32();
-        a.headingRad = (r.readU16() / 65535) * TWO_PI;
+    for (let i = 0; i < aCount; i++) {
+        if (r.remaining() < 13) return false;
+        if (i < catalinas.length) {
+            const a = catalinas[i];
+            a.active = r.readU8() !== 0;
+            a.x = r.readF32();
+            a.y = r.readI16() * 0.1;
+            a.z = r.readF32();
+            a.headingRad = (r.readU16() / 65535) * TWO_PI;
+        } else {
+            r.readU8();
+            r.readF32();
+            r.readI16();
+            r.readF32();
+            r.readU16();
+        }
     }
 
     out.keyframeUpdated = false;
@@ -137,6 +170,8 @@ export function decodeStateEventSummary(ev: number, a: number, b: number, c: num
             return `HUNT_ON(slot=${a})`;
         case EVT_SUB_DAMAGE:
             return `SUB_DAMAGE(slot=${a},from=${b},w=${c})`;
+        case EVT_PLAYER_RESPAWN:
+            return `PLAYER_RESPAWN(slot=${a})`;
         default:
             return `EVENT_${ev}(a=${a},b=${b},c=${c})`;
     }

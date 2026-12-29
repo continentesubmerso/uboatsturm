@@ -120,16 +120,17 @@ export class FullscreenButton extends Phaser.GameObjects.Container {
         const hh = FullscreenButton.PILL_H * 0.5;
         const bg = this.bgGraphic;
         bg.clear();
+        const active = this.isFullscreen || this.isHovered;
         const fillCol = this.isFullscreen ? 0x0b2028 : this.isHovered ? 0x102230 : 0x071018;
-        const strokeCol = this.isFullscreen || this.isHovered ? 0x62b6d9 : 0x3b5060;
-        bg.fillStyle(fillCol, 0.66);
-        bg.lineStyle(1, strokeCol, this.isFullscreen ? 0.78 : this.isHovered ? 0.8 : 0.55);
+        const strokeCol = active ? 0x62b6d9 : 0x4b687c;
+        bg.fillStyle(fillCol, active ? 0.62 : 0.38);
+        bg.lineStyle(0.85, strokeCol, active ? 0.7 : 0.34);
         bg.fillRoundedRect(-hw, -hh, FullscreenButton.PILL_W, FullscreenButton.PILL_H, 5);
         bg.strokeRoundedRect(-hw, -hh, FullscreenButton.PILL_W, FullscreenButton.PILL_H, 5);
 
         const icon = this.iconGraphic;
         icon.clear();
-        icon.lineStyle(1.5, 0x7fe4ff, this.isFullscreen ? 1 : 0.9);
+        icon.lineStyle(1.5, 0x7fe4ff, active ? 0.95 : 0.78);
         for (const sx of [-1, 1]) {
             for (const sy of [-1, 1]) {
                 const tipX = sx * (this.isFullscreen ? 2 : 7);

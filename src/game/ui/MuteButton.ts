@@ -81,10 +81,11 @@ export class MuteButton extends Phaser.GameObjects.Container {
 
         const bg = this.bgGraphic;
         bg.clear();
+        const active = muted || this.isHovered;
         const fillCol = muted ? 0x2a1012 : this.isHovered ? 0x102230 : 0x071018;
-        const strokeCol = muted ? 0xd8564c : this.isHovered ? 0x62b6d9 : 0x3b5060;
-        bg.fillStyle(fillCol, 0.66);
-        bg.lineStyle(1, strokeCol, muted ? 0.8 : 0.55);
+        const strokeCol = muted ? 0xd8564c : this.isHovered ? 0x62b6d9 : 0x4b687c;
+        bg.fillStyle(fillCol, active ? 0.62 : 0.38);
+        bg.lineStyle(0.85, strokeCol, muted ? 0.74 : this.isHovered ? 0.72 : 0.34);
         bg.fillRoundedRect(-hw, -hh, MuteButton.PILL_W, MuteButton.PILL_H, 5);
         bg.strokeRoundedRect(-hw, -hh, MuteButton.PILL_W, MuteButton.PILL_H, 5);
 
@@ -93,8 +94,9 @@ export class MuteButton extends Phaser.GameObjects.Container {
         ic.clear();
         const ix = -2;
         const mainCol = muted ? 0xff786e : 0x7fe4ff;
+        const iconAlpha = active ? 0.95 : 0.78;
 
-        ic.fillStyle(mainCol, 0.92);
+        ic.fillStyle(mainCol, iconAlpha);
         ic.fillRect(ix - 5, -2.2, 3, 4.4);
         ic.beginPath();
         ic.moveTo(ix - 2, -2.2);
@@ -109,11 +111,11 @@ export class MuteButton extends Phaser.GameObjects.Container {
             ic.lineBetween(ix + 4.2, -3.5, ix + 9.2, 3.5);
             ic.lineBetween(ix + 9.2, -3.5, ix + 4.2, 3.5);
         } else {
-            ic.lineStyle(1.3, mainCol, 0.88);
+            ic.lineStyle(1.3, mainCol, iconAlpha);
             ic.beginPath();
             ic.arc(ix + 2.6, 0, 3.6, -0.68, 0.68, false);
             ic.strokePath();
-            ic.lineStyle(1.2, mainCol, 0.62);
+            ic.lineStyle(1.2, mainCol, iconAlpha * 0.7);
             ic.beginPath();
             ic.arc(ix + 2.6, 0, 6.2, -0.75, 0.75, false);
             ic.strokePath();

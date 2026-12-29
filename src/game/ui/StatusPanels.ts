@@ -2,19 +2,17 @@ import Phaser from 'phaser';
 import { Submarine3D } from '../entities/Submarine3D';
 import type { PatrolScoreSnapshot, SubmarineTelemetry3D } from '../GameTypes';
 
-const MESSAGE_OPACITY = [1, 0.74, 0.52, 0.34, 0.2] as const;
+const MESSAGE_OPACITY = [1, 0.78, 0.56, 0.36, 0.22] as const;
 
 export class StatusPanels extends Phaser.GameObjects.Container {
     private static readonly PILL_W = 154;
-    private static readonly PILL_H = 48;
-    private static readonly DIESEL_CAPACITY_LITERS = 114000;
-    private static readonly HEADER_W = 236;
-    private static readonly HEADER_H = 22;
+    private static readonly PILL_H = 50;
     private static readonly MESSAGE_COUNT = 5;
+    private static readonly TOAST_HOLD_SEC = 3.8;
+    private static readonly TOAST_FADE_SEC = 1.2;
+    private static readonly TOAST_TOTAL_SEC = StatusPanels.TOAST_HOLD_SEC + StatusPanels.TOAST_FADE_SEC;
 
-    private readonly headerGraphic: Phaser.GameObjects.Graphics;
     private readonly headerText: Phaser.GameObjects.Text;
-    private readonly messageGraphic: Phaser.GameObjects.Graphics;
     private readonly messageTexts: Phaser.GameObjects.Text[] = [];
     private readonly messageLines: string[] = new Array(StatusPanels.MESSAGE_COUNT).fill('');
     private readonly messageColors: string[] = new Array(StatusPanels.MESSAGE_COUNT).fill('#d8e8f4');
@@ -24,8 +22,9 @@ export class StatusPanels extends Phaser.GameObjects.Container {
     private readonly fuelText: Phaser.GameObjects.Text;
     private readonly propBatText: Phaser.GameObjects.Text;
     private pulseTimer = 0;
+    private zoneHighlightTimer = 0;
     private lastHeader = '';
-    private lastFuelLiters = -1;
+    private lastFuelPct = -1;
     private lastFuelAlert = false;
     private lastBatteryPct = Number.NaN;
     private lastBatteryMode = '';
@@ -36,25 +35,35 @@ export class StatusPanels extends Phaser.GameObjects.Container {
         scene.add.existing(this);
         this.setDepth(1901);
 
-        this.headerGraphic = scene.add.graphics();
+        const textShadow = {
+            offsetX: 1,
+            offsetY: 1,
+            color: '#03080d',
+            blur: 2,
+            stroke: false,
+            fill: true
+        };
+
         this.headerText = scene.add
-            .text(20, 23, '', {
+            .text(screenWidth * 0.5, 62, '', {
                 fontFamily: 'monospace',
                 fontSize: '8px',
                 fontStyle: 'bold',
-                color: '#c8dbe8'
+                color: '#bfd4e3',
+                shadow: textShadow
             })
-            .setOrigin(0, 0.5);
+            .setOrigin(0.5, 0.5)
+            .setAlpha(0.62);
 
-        this.messageGraphic = scene.add.graphics();
         for (let i = 0; i < StatusPanels.MESSAGE_COUNT; i++) {
             this.messageTexts.push(
                 scene.add
-                    .text(20, 45 + i * 14, '', {
+                    .text(14, 14 + i * 14, '', {
                         fontFamily: 'monospace',
-                        fontSize: '8px',
+                        fontSize: '8.5px',
                         fontStyle: 'bold',
-                        color: '#d8e8f4'
+                        color: '#d8e8f4',
+                        shadow: textShadow
                     })
                     .setOrigin(0, 0.5)
                     .setVisible(false)
@@ -64,7 +73,7 @@ export class StatusPanels extends Phaser.GameObjects.Container {
         const rx = screenWidth - StatusPanels.PILL_W - 10;
         this.rightGraphic = scene.add.graphics();
         this.fuelText = scene.add
-            .text(rx + 8, 16, 'Diesel 114.0kL', {
+            .text(rx + 8, 16, 'Diesel 100%', {
                 fontFamily: 'monospace',
                 fontSize: '9px',
                 fontStyle: 'bold',
@@ -72,30 +81,28 @@ export class StatusPanels extends Phaser.GameObjects.Container {
             })
             .setOrigin(0, 0.5);
         this.propBatText = scene.add
-            .text(rx + 8, 35, 'Battery 100%', {
+            .text(rx + 8, 36, 'Battery 100%', {
                 fontFamily: 'monospace',
-                fontSize: '9.5px',
+                fontSize: '9px',
                 fontStyle: 'bold',
                 color: '#88e8a8'
             })
             .setOrigin(0, 0.5);
         this.add([
-            this.headerGraphic,
             this.headerText,
-            this.messageGraphic,
             ...this.messageTexts,
             this.rightGraphic,
             this.fuelText,
             this.propBatText
         ]);
-        this.drawStaticPanels();
         this.layout(screenWidth);
     }
 
     public layout(screenWidth: number): void {
         const rx = screenWidth - StatusPanels.PILL_W - 10;
+        this.headerText.setPosition(screenWidth * 0.5, 62);
         this.fuelText.setPosition(rx + 8, 16);
-        this.propBatText.setPosition(rx + 8, 35);
+        this.propBatText.setPosition(rx + 8, 36);
     }
 
     public pushCrewMessage(line: string, color: string): void {
@@ -112,10 +119,19 @@ export class StatusPanels extends Phaser.GameObjects.Container {
             const text = this.messageTexts[i];
             text.setText(this.messageLines[i]);
             text.setColor(this.messageColors[i]);
-            const fade = Phaser.Math.Clamp((120 - this.messageAges[i]) / 3, 0, 1);
-            const alpha = MESSAGE_OPACITY[i] * fade;
-            text.setAlpha(alpha);
-            text.setVisible(this.messageLines[i].length > 0 && alpha > 0);
+            if (this.messageAges[i] >= StatusPanels.TOAST_TOTAL_SEC || this.messageLines[i].length === 0) {
+                text.setAlpha(0);
+                text.setVisible(false);
+            } else {
+                const fade = Phaser.Math.Clamp(
+                    (StatusPanels.TOAST_TOTAL_SEC - this.messageAges[i]) / StatusPanels.TOAST_FADE_SEC,
+                    0,
+                    1
+                );
+                const alpha = MESSAGE_OPACITY[i] * fade;
+                text.setAlpha(alpha);
+                text.setVisible(alpha > 0.005);
+            }
         }
     }
 
@@ -131,7 +147,7 @@ export class StatusPanels extends Phaser.GameObjects.Container {
         this.pulseTimer += dt * 6;
         const pulse = 0.5 + 0.5 * Math.sin(this.pulseTimer);
         this.updateMessageAges(dt);
-        this.updateHeader(zoneLabel, t);
+        this.updateHeader(zoneLabel, screenWidth, dt);
 
         const rx = screenWidth - StatusPanels.PILL_W - 10;
         this.fuelText.x = rx + 8;
@@ -140,19 +156,20 @@ export class StatusPanels extends Phaser.GameObjects.Container {
         rg.clear();
         const fuelPct = t.damage.fuelPct;
         const fuelAlert = t.damage.hasFuelLeak || fuelPct <= 25;
+        const isAlert = t.emergencySurfacing || t.batteryPct <= 20 || fuelPct <= 10 || fuelAlert;
         const batBorder =
-            t.emergencySurfacing || t.batteryPct <= 20 || fuelPct <= 10 ? 0xff4d4d : 0x3b5060;
-        rg.fillStyle(0x071018, 0.56);
-        rg.lineStyle(1, batBorder, 0.52);
+            t.emergencySurfacing || t.batteryPct <= 20 || fuelPct <= 10 ? 0xff4d4d : 0x4b687c;
+        rg.fillStyle(0x071018, 0.38);
+        rg.lineStyle(0.85, batBorder, isAlert ? 0.65 : 0.34);
         rg.fillRoundedRect(rx, 8, StatusPanels.PILL_W, StatusPanels.PILL_H, 6);
         rg.strokeRoundedRect(rx, 8, StatusPanels.PILL_W, StatusPanels.PILL_H, 6);
 
         const barW = StatusPanels.PILL_W - 12;
 
-        // Barra de Diesel (em litros) acima da bateria
+        // Barra de Diesel (%) acima da bateria
         const fuelRatio = Phaser.Math.Clamp(fuelPct / 100, 0, 1);
-        rg.fillStyle(0x0d1b26, 0.85);
-        rg.fillRect(rx + 6, 23, barW, 3);
+        rg.fillStyle(0x0d1b26, 0.58);
+        rg.fillRect(rx + 6, 24, barW, 3);
         let fuelCol = 0xf5b84d;
         if (fuelPct <= 10) {
             fuelCol = pulse > 0.5 ? 0xff4747 : 0xb82828;
@@ -160,25 +177,24 @@ export class StatusPanels extends Phaser.GameObjects.Container {
             fuelCol = pulse > 0.5 ? 0xffad42 : 0xd97324;
         }
         if (fuelRatio > 0.005) {
-            rg.fillStyle(fuelCol, 0.95);
-            rg.fillRect(rx + 6, 23, barW * fuelRatio, 3);
+            rg.fillStyle(fuelCol, fuelAlert ? 0.95 : 0.82);
+            rg.fillRect(rx + 6, 24, barW * fuelRatio, 3);
         }
 
-        const fuelLiters = Math.round((fuelPct / 100) * StatusPanels.DIESEL_CAPACITY_LITERS);
-        if (fuelLiters !== this.lastFuelLiters || fuelAlert !== this.lastFuelAlert) {
-            const kL = (fuelLiters / 1000).toFixed(1);
-            this.fuelText.setText(`Diesel ${kL}kL`);
+        const fuelIntPct = Math.round(Phaser.Math.Clamp(fuelPct, 0, 100));
+        if (fuelIntPct !== this.lastFuelPct || fuelAlert !== this.lastFuelAlert) {
+            this.fuelText.setText(`Diesel ${fuelIntPct}%`);
             this.fuelText.setColor(
                 fuelPct <= 10 ? '#ff6b61' : fuelAlert ? '#ffad42' : '#f5b84d'
             );
-            this.lastFuelLiters = fuelLiters;
+            this.lastFuelPct = fuelIntPct;
             this.lastFuelAlert = fuelAlert;
         }
 
         // Barra de Bateria
         const batRatio = Phaser.Math.Clamp(t.batteryPct / 100, 0, 1);
-        rg.fillStyle(0x0d1b26, 0.85);
-        rg.fillRect(rx + 6, 43, barW, 3);
+        rg.fillStyle(0x0d1b26, 0.58);
+        rg.fillRect(rx + 6, 44, barW, 3);
 
         let batCol = 0x48c774;
         if (t.batteryPct <= 20) {
@@ -189,12 +205,12 @@ export class StatusPanels extends Phaser.GameObjects.Container {
             batCol = 0x45c4e6;
         }
         if (batRatio > 0.005) {
-            rg.fillStyle(batCol, 0.95);
-            rg.fillRect(rx + 6, 43, barW * batRatio, 3);
+            rg.fillStyle(batCol, t.batteryPct <= 20 ? 0.95 : 0.82);
+            rg.fillRect(rx + 6, 44, barW * batRatio, 3);
         }
         const minX = rx + 6 + (barW * Submarine3D.MIN_EMERGENCY_RECHARGE_PCT) / 100;
-        rg.fillStyle(0xff8a7a, 0.75);
-        rg.fillRect(minX, 42, 1, 5);
+        rg.fillStyle(0xff8a7a, 0.65);
+        rg.fillRect(minX, 43, 1, 5);
 
         const propTag = t.propulsionMode === 'DIESEL' ? 'DSL' : 'ELC';
         const flowArrow = t.batteryNetRate > 0.05 ? '▲' : t.batteryNetRate < -0.05 ? '▼' : '';
@@ -219,11 +235,19 @@ export class StatusPanels extends Phaser.GameObjects.Container {
         }
     }
 
-    private updateHeader(zoneLabel: string, _t: SubmarineTelemetry3D): void {
+    private updateHeader(zoneLabel: string, screenWidth: number, dt: number): void {
+        this.headerText.x = screenWidth * 0.5;
         if (zoneLabel !== this.lastHeader) {
             this.lastHeader = zoneLabel;
-            this.headerText.setText(this.lastHeader);
-            this.headerText.setColor('#c8dbe8');
+            this.headerText.setText(zoneLabel);
+            this.zoneHighlightTimer = 3.5;
+        }
+        if (this.zoneHighlightTimer > 0) {
+            this.zoneHighlightTimer = Math.max(0, this.zoneHighlightTimer - dt);
+            const t = Phaser.Math.Clamp(this.zoneHighlightTimer / 1.2, 0, 1);
+            this.headerText.setAlpha(0.62 + 0.3 * t);
+        } else {
+            this.headerText.setAlpha(0.62);
         }
     }
 
@@ -231,35 +255,22 @@ export class StatusPanels extends Phaser.GameObjects.Container {
         for (let i = 0; i < StatusPanels.MESSAGE_COUNT; i++) {
             if (this.messageAges[i] === Infinity) continue;
             this.messageAges[i] += dt;
-            const fade = Phaser.Math.Clamp((120 - this.messageAges[i]) / 3, 0, 1);
+            if (this.messageAges[i] >= StatusPanels.TOAST_TOTAL_SEC) {
+                this.messageAges[i] = Infinity;
+                const text = this.messageTexts[i];
+                text.setAlpha(0);
+                text.setVisible(false);
+                continue;
+            }
+            const fade = Phaser.Math.Clamp(
+                (StatusPanels.TOAST_TOTAL_SEC - this.messageAges[i]) / StatusPanels.TOAST_FADE_SEC,
+                0,
+                1
+            );
             const alpha = MESSAGE_OPACITY[i] * fade;
             const text = this.messageTexts[i];
             text.setAlpha(alpha);
-            if (alpha <= 0) text.setVisible(false);
+            if (alpha <= 0.005) text.setVisible(false);
         }
-    }
-
-    private drawStaticPanels(): void {
-        this.headerGraphic.fillStyle(0x071018, 0.72);
-        this.headerGraphic.lineStyle(1, 0x3b5060, 0.62);
-        this.headerGraphic.fillRoundedRect(
-            12,
-            12,
-            StatusPanels.HEADER_W,
-            StatusPanels.HEADER_H,
-            5
-        );
-        this.headerGraphic.strokeRoundedRect(
-            12,
-            12,
-            StatusPanels.HEADER_W,
-            StatusPanels.HEADER_H,
-            5
-        );
-
-        this.messageGraphic.fillStyle(0x071018, 0.58);
-        this.messageGraphic.lineStyle(1, 0x3b5060, 0.52);
-        this.messageGraphic.fillRoundedRect(12, 38, StatusPanels.HEADER_W, 84, 5);
-        this.messageGraphic.strokeRoundedRect(12, 38, StatusPanels.HEADER_W, 84, 5);
     }
 }

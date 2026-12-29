@@ -137,7 +137,8 @@ export class FlakGunSystem {
         onHit: (result: FlakHitResult, x: number, y: number, z: number) => void,
         remoteSubs?: readonly RemoteSubmarine3D[],
         onRemoteSubHit?: (remote: RemoteSubmarine3D, x: number, z: number) => void,
-        localSub?: { x: number; y: number; z: number; headingRad: number; depthM: number }
+        localSub?: { x: number; y: number; z: number; headingRad: number; depthM: number },
+        readOnlyHits = false
     ): void {
         if (dt <= 0) return;
         const steps = Math.max(1, Math.ceil(dt / FlakGunSystem.SUBSTEP_SEC));
@@ -179,7 +180,8 @@ export class FlakGunSystem {
                             FlakGunSystem.PROJECTILE_RADIUS,
                             subX,
                             subZ,
-                            this.hitPosition
+                            this.hitPosition,
+                            readOnlyHits
                         );
                         if (hit) break;
                     }

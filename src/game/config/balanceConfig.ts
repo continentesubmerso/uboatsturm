@@ -1,25 +1,34 @@
 import { ATLANTIC_GEO } from '../entities/AtlanticGeography';
-import { MULTIPLAYER_SPAWN_SLOTS } from '../net/MultiplayerRules';
+import {
+    MULTIPLAYER_MAX_PLAYERS,
+    MULTIPLAYER_SPAWN_CLEARANCE_RADIUS_M,
+    MULTIPLAYER_SPAWN_PROTECTION_SEC,
+    MULTIPLAYER_SPAWN_SLOTS
+} from '../net/MultiplayerRules';
 import {
     CATALINA_BOMB_OVERFLIGHT_RANGE_M,
     CATALINA_HITS_TO_SHOOT_DOWN,
+    CATALINA_HITS_TO_SUPPRESS,
     CATALINA_INITIAL_SPAWN_DELAY_SEC,
     CATALINA_RESPAWN_MAX_SEC,
     CATALINA_RESPAWN_MIN_SEC,
     CATALINA_STRAFE_END_DIST_M,
     CATALINA_STRAFE_START_DIST_M,
-    CATALINA_UNLOCK_MERCHANTS_SUNK,
     CORVETTE_ACCURACY_CLOSE_HIT_CHANCE,
     CORVETTE_ACCURACY_CLOSE_RANGE_M,
     CORVETTE_ACCURACY_FAR_HIT_CHANCE,
+    CORVETTE_CHASE_RANGES_M,
     CORVETTE_GUN_ENGAGE_RANGE_M,
     CORVETTE_HIT_SCATTER_M,
     CORVETTE_MISS_MAX_OFFSET_M,
     CORVETTE_MISS_MIN_OFFSET_M,
     CORVETTE_PURSUIT_STANDOFF_M,
     CORVETTE_PURSUIT_TURN_RATE_RAD,
+    CORVETTE_RELOAD_MULTS,
     CORVETTE_SALVO_COOLDOWN_MAX_SEC,
     CORVETTE_SALVO_COOLDOWN_MIN_SEC,
+    DIESEL_CAPACITY_LITERS,
+    DIESEL_CAPACITY_MULT,
     FF_FLAK20_CREW_CASUALTY_CHANCE,
     FF_FLAK20_FLOOD_PCT,
     FF_GUN88_CREW_CASUALTY_CHANCE,
@@ -109,6 +118,8 @@ interface BalanceConfiguration {
     };
     /** Systemic damage, fuel autonomy, flooding and sea containment repair. */
     damage: {
+        dieselCapacityLiters: number;
+        dieselCapacityMult: number;
         fuelBurnPctPerSec: {
             ZURUCK: number;
             STOPP: number;
@@ -178,7 +189,6 @@ interface BalanceConfiguration {
         minSurfaceSpawnDistanceM: number;
         maxSurfaceSpawnDistanceM: number;
         surfaceDespawnDistanceM: number;
-        catalinaUnlockMerchantsSunk: number;
         catalinaInitialSpawnDelaySec: number;
         catalinaReattackDelaySec: number;
         catalinaOutboundStraightDistM: number;
@@ -269,7 +279,7 @@ export const BALANCE_CONFIG = {
             muzzleSpeedMps: 620,
             gravityMps2: 18,
             maxRangeM: 2000,
-            hitsToSuppress: 4,
+            hitsToSuppress: CATALINA_HITS_TO_SUPPRESS,
             hitsToShootDown: CATALINA_HITS_TO_SHOOT_DOWN,
             towerBlockAzimuthDeg: 22,
             towerBlockMaxElevDeg: 18
@@ -296,6 +306,8 @@ export const BALANCE_CONFIG = {
         resupplyDurationSec: 3.5
     },
     damage: {
+        dieselCapacityLiters: DIESEL_CAPACITY_LITERS,
+        dieselCapacityMult: DIESEL_CAPACITY_MULT,
         fuelBurnPctPerSec: {
             ZURUCK: 0.045,
             STOPP: 0.008,
@@ -357,32 +369,32 @@ export const BALANCE_CONFIG = {
                 maxCatalinas: 1,
                 minConvoyEscorts: 0,
                 maxConvoyEscorts: 1,
-                corvetteReloadMult: 1.0,
-                corvetteChaseRangeM: 550
+                corvetteReloadMult: CORVETTE_RELOAD_MULTS[0],
+                corvetteChaseRangeM: CORVETTE_CHASE_RANGES_M[0]
             },
             {
                 maxCorvettes: 3,
                 maxCatalinas: 2,
                 minConvoyEscorts: 1,
                 maxConvoyEscorts: 1,
-                corvetteReloadMult: 0.92,
-                corvetteChaseRangeM: 610
+                corvetteReloadMult: CORVETTE_RELOAD_MULTS[1],
+                corvetteChaseRangeM: CORVETTE_CHASE_RANGES_M[1]
             },
             {
                 maxCorvettes: 4,
                 maxCatalinas: 2,
                 minConvoyEscorts: 1,
                 maxConvoyEscorts: 2,
-                corvetteReloadMult: 0.84,
-                corvetteChaseRangeM: 680
+                corvetteReloadMult: CORVETTE_RELOAD_MULTS[2],
+                corvetteChaseRangeM: CORVETTE_CHASE_RANGES_M[2]
             },
             {
                 maxCorvettes: 4,
                 maxCatalinas: 3,
                 minConvoyEscorts: 1,
                 maxConvoyEscorts: 2,
-                corvetteReloadMult: 0.74,
-                corvetteChaseRangeM: 750
+                corvetteReloadMult: CORVETTE_RELOAD_MULTS[3],
+                corvetteChaseRangeM: CORVETTE_CHASE_RANGES_M[3]
             }
         ],
         convoyLongitudinalSpacingMult: 3.1,
@@ -395,7 +407,6 @@ export const BALANCE_CONFIG = {
         minSurfaceSpawnDistanceM: MIN_ENCOUNTER_SPAWN_DIST_M,
         maxSurfaceSpawnDistanceM: 2450,
         surfaceDespawnDistanceM: 2850,
-        catalinaUnlockMerchantsSunk: CATALINA_UNLOCK_MERCHANTS_SUNK,
         catalinaInitialSpawnDelaySec: CATALINA_INITIAL_SPAWN_DELAY_SEC,
         catalinaReattackDelaySec: 15.0,
         catalinaOutboundStraightDistM: 600,
@@ -423,9 +434,9 @@ export const BALANCE_CONFIG = {
         }
     },
     multiplayer: {
-        maxPlayers: 5,
-        spawnProtectionSec: 10,
-        spawnClearanceRadiusM: 60,
+        maxPlayers: MULTIPLAYER_MAX_PLAYERS,
+        spawnProtectionSec: MULTIPLAYER_SPAWN_PROTECTION_SEC,
+        spawnClearanceRadiusM: MULTIPLAYER_SPAWN_CLEARANCE_RADIUS_M,
         spawnSlots: MULTIPLAYER_SPAWN_SLOTS,
         friendlyFire: {
             penaltyGrtPerHit: FF_PENALTY_GRT_PER_HIT,

@@ -1,6 +1,6 @@
-# AGENTS.md — UBOAT Sturm (v0.6.39)
+# AGENTS.md — UBOAT Sturm (v0.6.42)
 
-Guia operacional para agentes de IA, baseado no código real do repositório. A versão do jogo vive em `GAME_VERSION` (`src/game/ui/VersionBadge.ts`) = `0.6.39`. (O `package.json` ainda declara `name: template-vite-ts`, `version: 1.4.0` — herança do template Phaser; não é a versão do jogo.)
+Guia operacional para agentes de IA, baseado no código real do repositório. A versão do jogo vive em `GAME_VERSION` (`src/game/ui/VersionBadge.ts`) = `0.6.42`. (O `package.json` ainda declara `name: template-vite-ts`, `version: 1.4.0` — herança do template Phaser; não é a versão do jogo.)
 
 > **Primeiro passo obrigatório:** antes de qualquer ação, confira `git branch --show-current` contra `GAME_VERSION` (ver §5).
 
@@ -23,11 +23,11 @@ Jogo tático naval arcade em 3ª pessoa: U-Boot Tipo VIIC na Batalha do Atlânti
 6. **Zero-asset externo e MIT**: geometria, HUD (`Graphics` + `monospace`), áudio e emblemas procedurais.
 
 ### Regras de gameplay estáveis
-- `FIXED_DEPTHS = [0, 15, 50]`: `SURFACE` (diesel, vigias 360°, 88mm SK C/35, 20mm FlaK, torpedos manuais sem guias), `PERISCOPE` (elétrico, TDC automático, guias de torpedo, armas de convés off), `DEEP` (elétrico, furtivo, Hidrofone GHG com zona cega traseira `160°–200°`, emersão forçada com bateria `0%`, `Crash Dive` em `C`/`E+E`).
+- `FIXED_DEPTHS = [0, 15, 50]`: `SURFACE` (diesel com tanque 3x `342.000 L` exibido em `%` no HUD, vigias 360°, 88mm SK C/35, 20mm FlaK, torpedos manuais sem guias), `PERISCOPE` (elétrico, TDC automático, guias de torpedo, armas de convés off), `DEEP` (elétrico, furtivo, Hidrofone GHG até `5000 m` / `5 km` com zona cega traseira `160°–200°`, emersão forçada com bateria `0%`, `Crash Dive` em `C`/`E+E`).
 - Telégrafo (`PropulsionMatrix.ts`): `ZURUCK`, `STOPP`, `KF` (inicial), `HF`, `AK`; `PROPULSION_MATRIX[DepthState][ThrottleStage]` centraliza velocidade, bateria, fumaça, esteira, detecção e hidrofone.
 - Tripulação `2+2+2` (vigias, 88mm, 20mm) em `DeckCrewSystem`; falas em `crewDialogueConfig.ts`.
 - Mapa contínuo (`NorthAtlanticMap3D.ts`): `x ∈ ±4536`, `z ∈ ±3175.2`; zonas `US_COAST`, `MID_ATLANTIC`, `BISCAY_CHANNEL`, `LORIENT_HARBOR` (Keroman, reparo/reabastecimento). Spawn inicial unificado (SP e MP slot 0) em Biscaia `(3560, 752)`, `heading 270°`.
-- Progressão de encontros (`EncounterProgressionRules.ts` + `sharedConstants.ts`, idêntica em SP, Player Host e Headless Host): abertura didática com 1 comboio de 2 mercantes sem corvetas (`Oeste → Leste`, `> 1300 m`); 1ª corveta a `> 1300 m` já em trajetória de rastreio; comboios escoltados `Oeste → Leste` com crescimento exponencial de frequência/ameaça (pools Zero-GC `16F / 8C / 3A`) e reciclagem na borda leste (`CONVOY_EAST_EXIT_X = 3850`).
+- Progressão de encontros em fases + ciclo Dente de Serra (`EncounterProgressionRules.ts` + `sharedConstants.ts`, idêntica em SP, Player Host e Headless Host): Fase 0 (abertura com 1 comboio de 2 mercantes sem corvetas/Catalinas, `Oeste → Leste`, `> 1300 m`, fallback `180 s`); Fase 1 (comboio 2–3 mercantes + 1ª corveta, sem Catalina); Fase 2 (após `corvettesSunk >= 2`, 3–4 mercantes + 1–2 corvetas + Catalina); Fase 3 (clímax exponencial nos pools Zero-GC `16F / 8C / 3A`), intercalando PICO ↔ ALÍVIO (`25–50 s`) e reciclagem na borda leste (`CONVOY_EAST_EXIT_X = 3850`).
 
 ## 3. Mapa da Codebase
 
@@ -65,7 +65,7 @@ Raiz: `index.html`, `package.json`, `tsconfig.json` (cliente), `tsconfig.server.
 - **Spawns**: 5 slots em `balanceConfig.multiplayer.spawnSlots` (Biscaia, `heading 270°`), proteção de spawn `10 s`, folga `60 m`.
 - **Colisão de casco**: 3 círculos (`SUB_HULL_CIRCLE_OFFSETS = [-9, 0, 9]`, raio `2,6 m`).
 - **Friendly fire** (`sharedConstants.ts` / `balanceConfig.ts`): penalidade `500` GRT/acerto; `RENEGADE` ≥ `2` acertos (qualquer combinação de armas), `HUNTED` ≥ `6`, reset da contagem para `0` após `180 s` sem FF, reabilitação com `0` pontos. Danos entre subs: torpedo `75%` alagamento + `2` subsistemas; 88mm `22%` + `42%` baixa de tripulante; 20mm `2%` + `55%`.
-- **Catalina**: desbloqueio após `2` corvetas spawnadas (`CATALINA_UNLOCK_CORVETTES_SPAWNED = 2`, ou `HUNTED` em MP), atraso inicial `30 s`, cooldown global pós-abate `300–540 s` (5–9 min), 1 slot por zona, spawn a `> 1300 m` de todos os jogadores em trajetória de rastreio.
+- **Catalina**: desbloqueio após `2` corvetas afundadas (`CATALINA_UNLOCK_CORVETTES_SUNK = 2`, ou `HUNTED` em MP), atraso inicial `30 s`, cooldown global pós-abate `300–540 s` (5–9 min), 1 slot por zona, spawn a `> 1300 m` de todos os jogadores em trajetória de rastreio.
 
 ## 5. Regras Operacionais
 

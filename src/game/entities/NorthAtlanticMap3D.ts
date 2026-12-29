@@ -241,14 +241,14 @@ export class NorthAtlanticMap3D {
             }
         }
 
-        return {
-            collided,
-            x: curX,
-            z: curZ,
-            normalX,
-            normalZ,
-            penetration
-        };
+        const out = this.collisionOut;
+        out.collided = collided;
+        out.x = curX;
+        out.z = curZ;
+        out.normalX = normalX;
+        out.normalZ = normalZ;
+        out.penetration = penetration;
+        return out;
     }
 
     /** Atualiza elementos dinâmicos leves próximos da câmera (bóias de Lorient, anel da doca e feixes dos faróis). */

@@ -15,6 +15,7 @@ export interface BotPatrolHost {
     readonly z: number;
     readonly headingRad: number;
     readonly hullPct: number;
+    readonly batteryPct: number;
     depthState: number;
     throttleIdx: number;
     rudderDeg: number;
@@ -295,7 +296,15 @@ export function stepBotAutoPatrol(host: BotPatrolHost, dt: number): void {
 
     host.rudderDeg = Math.max(-35, Math.min(35, Math.round(angleDiff * 1.2)));
     host.throttleIdx = targetDist > 450 ? 4 : targetDist > 220 ? 3 : 2;
-    host.depthState = host.hullPct < 40 ? 1 : 0;
+    if (host.hullPct < 40) {
+        if (host.depthState === 0) {
+            if (host.batteryPct >= 20) host.depthState = 1;
+        } else if (host.batteryPct <= 0) {
+            host.depthState = 0;
+        }
+    } else {
+        host.depthState = 0;
+    }
 
     if (targetKind !== null && targetIdx >= 0) {
         const azDeg = (((Math.atan2(dx, -dz) * RAD_TO_DEG) % 360) + 360) % 360;

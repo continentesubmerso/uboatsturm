@@ -50,9 +50,11 @@ if (JSON.stringify(distKeys) !== JSON.stringify(workerKeys)) {
         const same =
             a instanceof RegExp && b instanceof RegExp
                 ? a.source === b.source && a.flags === b.flags
-                : typeof a === 'function' && typeof b === 'function'
-                  ? a.length === b.length
-                  : a === b;
+                : Array.isArray(a) && Array.isArray(b)
+                  ? JSON.stringify(a) === JSON.stringify(b)
+                  : typeof a === 'function' && typeof b === 'function'
+                    ? a.length === b.length
+                    : a === b;
         if (!same) {
             fail(`Valor divergente em ${k}: dist=${String(a)} vs worker=${String(b)}`);
             allMatch = false;
@@ -183,16 +185,48 @@ if (
 if (
     distConstants.MIN_ENCOUNTER_SPAWN_DIST_M < 1300 ||
     distConstants.INITIAL_ENCOUNTER_DIST_M < 1300 ||
-    distConstants.CATALINA_UNLOCK_CORVETTES_SPAWNED !== 2 ||
+    distConstants.CATALINA_UNLOCK_CORVETTES_SUNK !== 2 ||
     distConstants.CATALINA_RESPAWN_MIN_SEC !== 300 ||
-    distConstants.CATALINA_RESPAWN_MAX_SEC !== 540
+    distConstants.CATALINA_RESPAWN_MAX_SEC !== 540 ||
+    distConstants.RELIEF_WINDOW_MIN_SEC !== 25 ||
+    distConstants.RELIEF_WINDOW_MAX_SEC !== 50 ||
+    distConstants.PHASE_0_FALLBACK_SEC !== 180 ||
+    distConstants.HYDROPHONE_MAX_RANGE_M !== 5000 ||
+    distConstants.DIESEL_CAPACITY_MULT !== 3
 ) {
-    fail('Constantes de progressão/Catalina fora da especificação (MIN>=1300, CATALINA_UNLOCK=2, RESPAWN=300..540s)');
+    fail('Constantes de progressão/Catalina/Hidrofone/Diesel fora da especificação');
 } else {
     ok(
-        `Progressão/Catalina validada (MIN_DIST=${distConstants.MIN_ENCOUNTER_SPAWN_DIST_M}m, INIT=${distConstants.INITIAL_ENCOUNTER_DIST_M}m, CAT_RESPAWN=${distConstants.CATALINA_RESPAWN_MIN_SEC}-${distConstants.CATALINA_RESPAWN_MAX_SEC}s, POOLS=${distConstants.MAX_FREIGHTERS}/${distConstants.MAX_CORVETTES}/${distConstants.MAX_CATALINAS})`
+        `Progressão/Catalina/Hidrofone/Diesel validados (MIN_DIST=${distConstants.MIN_ENCOUNTER_SPAWN_DIST_M}m, INIT=${distConstants.INITIAL_ENCOUNTER_DIST_M}m, CAT_SUNK=${distConstants.CATALINA_UNLOCK_CORVETTES_SUNK}, RELIEF=${distConstants.RELIEF_WINDOW_MIN_SEC}-${distConstants.RELIEF_WINDOW_MAX_SEC}s, HYDRO=${distConstants.HYDROPHONE_MAX_RANGE_M}m, DIESEL=${distConstants.DIESEL_CAPACITY_MULT}x)`
     );
 }
+
+// 9. Verificar paridade de constantes unificadas de abertura, espaçamento e supressão da Catalina
+for (const sym of [
+    'CATALINA_UNLOCK_CORVETTES_SUNK',
+    'CATALINA_HITS_TO_SUPPRESS',
+    'CONVOY_LONG_SPACING_M',
+    'CONVOY_LAT_SPACING_M',
+    'PHASE_0_FALLBACK_SEC',
+    'sampleOpeningInterceptConvoy'
+]) {
+    if (!headlessSimSrc.includes(sym)) {
+        fail(`headlessHostSim.mjs deve consumir ${sym}`);
+    }
+}
+if (
+    !directorSrc.includes('OPENING_CONVOY_DELAY_SEC') ||
+    !directorSrc.includes('CONVOY_LONG_SPACING_M') ||
+    !directorSrc.includes('CONVOY_LAT_SPACING_M') ||
+    !directorSrc.includes('CATALINA_UNLOCK_CORVETTES_SUNK') ||
+    !directorSrc.includes('sampleOpeningInterceptConvoy')
+) {
+    fail('AtlanticEncounterDirector.ts deve consumir OPENING_CONVOY_DELAY_SEC, CONVOY_LONG_SPACING_M, CONVOY_LAT_SPACING_M, CATALINA_UNLOCK_CORVETTES_SUNK e sampleOpeningInterceptConvoy');
+}
+if (!balanceSrc.includes('CATALINA_HITS_TO_SUPPRESS')) {
+    fail('balanceConfig.ts deve consumir CATALINA_HITS_TO_SUPPRESS');
+}
+ok('OPENING_CONVOY_DELAY_SEC, CATALINA_HITS_TO_SUPPRESS e espaçamento de comboio unificados');
 
 if (failures > 0) {
     console.error(`\nParidade falhou com ${failures} erro(s).`);

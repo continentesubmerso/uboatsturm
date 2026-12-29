@@ -125,7 +125,7 @@ function sendJoinRoom(ws, code, callsign, seq = 2) {
 }
 
 function sendSubState(ws, slot, seq, x, z, flags = 0) {
-    const buf = new ArrayBuffer(28);
+    const buf = new ArrayBuffer(30);
     const dv = new DataView(buf);
     dv.setUint8(0, MSG_SUB_STATE);
     dv.setUint8(1, slot);
@@ -135,14 +135,16 @@ function sendSubState(ws, slot, seq, x, z, flags = 0) {
     dv.setInt16(12, 0, true);
     dv.setUint16(14, 0, true);
     dv.setInt16(16, 0, true);
-    dv.setUint8(18, 2);
-    dv.setUint8(19, 0);
-    dv.setUint8(20, flags);
-    dv.setUint8(21, 100);
-    dv.setUint8(22, 0x3f);
-    dv.setUint16(23, 0, true);
-    dv.setInt8(25, 0);
-    dv.setUint16(26, 0, true);
+    dv.setInt8(18, 0);
+    dv.setUint8(19, 2);
+    dv.setUint8(20, 0);
+    dv.setUint8(21, flags);
+    dv.setUint8(22, 100);
+    dv.setUint8(23, 0x3f);
+    dv.setUint16(24, 0, true);
+    dv.setInt8(26, 0);
+    dv.setUint16(27, 0, true);
+    dv.setUint8(29, 0);
     ws.send(new Uint8Array(buf));
 }
 
@@ -221,8 +223,8 @@ async function runScenarioA(dedicatedCode) {
         const hostAckP = new Promise((resolve) => {
             wsHost.on('message', (raw) => {
                 const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-                if (u8.byteLength >= 14 && u8[0] === MSG_JOIN_ACK && u8[4] === 0) {
-                    roomCode = String.fromCharCode(...u8.subarray(8, 14)).replace(/\0/g, '');
+                if (u8.byteLength >= 18 && u8[0] === MSG_JOIN_ACK && u8[4] === 0) {
+                    roomCode = String.fromCharCode(...u8.subarray(12, 18)).replace(/\0/g, '');
                     resolve();
                 }
             });

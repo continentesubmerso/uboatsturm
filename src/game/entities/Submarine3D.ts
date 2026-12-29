@@ -183,6 +183,52 @@ export class Submarine3D implements SubmarineControllable {
     private sinkingResetTimer = 0;
     private periscopeExtension = 0;
     private prevPeriscopeExtension = 0;
+    private readonly tubeReloadBuffer: number[] = [0, 0, 0, 0];
+    private readonly telemetryBuffer: SubmarineTelemetry3D = {
+        throttleStage: 'KF',
+        stageConfig: null as unknown as SubmarineTelemetry3D['stageConfig'],
+        enginePower: 0,
+        rudderCommandDeg: 0,
+        rudderAngleDeg: 0,
+        speedKnots: 0,
+        headingDeg: 0,
+        depthM: 0,
+        depthCommandM: 0,
+        verticalSpeed: 0,
+        depthState: 'SURFACE',
+        propulsionMode: 'DIESEL',
+        batteryPct: 100,
+        batteryNetRate: 0,
+        emergencySurfacing: false,
+        damage: null as unknown as DamageReport,
+        crashDiving: false,
+        periscopeWakeVis: false,
+        periscopeExtension: 0
+    };
+    private readonly torpedoStatusBuffer: TorpedoTubeStatus = {
+        tubes: [0, 0, 0, 0],
+        readyCount: 0,
+        reserveCount: 0,
+        totalRemaining: 0,
+        maxTotal: Submarine3D.MAX_TORPEDO_TOTAL,
+        canFire: false,
+        allowedByDepth: true,
+        operationalTubes: 4
+    };
+    private readonly deckGunStatusBuffer: DeckGunStatus = {
+        reloadProgress: 1,
+        reloadRemainingSec: 0,
+        ammoRemaining: 0,
+        maxAmmo: Submarine3D.MAX_DECK_GUN_AMMO,
+        canFire: false,
+        allowedByDepth: false,
+        crewState: 'MANNED',
+        activeGunners: 0,
+        isSlewing: false,
+        actualBearingDeg: 0,
+        desiredBearingDeg: 0,
+        rangeM: 0
+    };
     private periscopeWorldYawRad = 0;
 
     // Armamento: tubos de torpedo + reserva interna + munição 88mm e postos externos 2+2+2
@@ -1417,60 +1463,64 @@ export class Submarine3D implements SubmarineControllable {
     // ---------------------------------------------------------------- Leitura
 
     public getTelemetry(): SubmarineTelemetry3D {
-        return {
-            throttleStage: this.throttleStage,
-            stageConfig: this.getActiveStageConfig(),
-            enginePower: this.enginePower,
-            rudderCommandDeg: this.rudderCommandDeg,
-            rudderAngleDeg: this.rudderAngleDeg,
-            speedKnots: this.forwardSpeed * Submarine3D.KNOTS_PER_MPS,
-            headingDeg: Phaser.Math.Wrap(Phaser.Math.RadToDeg(this.headingRad), 0, 360),
-            depthM: this.depthM,
-            depthCommandM: this.depthCommandM,
-            verticalSpeed: this.verticalSpeed,
-            depthState: this.getDepthState(),
-            propulsionMode: this.getPropulsionMode(),
-            batteryPct: this.batteryPct,
-            batteryNetRate: this.batteryNetRate,
-            emergencySurfacing: this.emergencySurfacing,
-            damage: this.damage,
-            crashDiving: this.crashDiving,
-            periscopeWakeVis: this.isPeriscopeWakeVisible(),
-            periscopeExtension: this.periscopeExtension
-        };
+        const out = this.telemetryBuffer;
+        out.throttleStage = this.throttleStage;
+        out.stageConfig = this.getActiveStageConfig();
+        out.enginePower = this.enginePower;
+        out.rudderCommandDeg = this.rudderCommandDeg;
+        out.rudderAngleDeg = this.rudderAngleDeg;
+        out.speedKnots = this.forwardSpeed * Submarine3D.KNOTS_PER_MPS;
+        out.headingDeg = Phaser.Math.Wrap(Phaser.Math.RadToDeg(this.headingRad), 0, 360);
+        out.depthM = this.depthM;
+        out.depthCommandM = this.depthCommandM;
+        out.verticalSpeed = this.verticalSpeed;
+        out.depthState = this.getDepthState();
+        out.propulsionMode = this.getPropulsionMode();
+        out.batteryPct = this.batteryPct;
+        out.batteryNetRate = this.batteryNetRate;
+        out.emergencySurfacing = this.emergencySurfacing;
+        out.damage = this.damage;
+        out.crashDiving = this.crashDiving;
+        out.periscopeWakeVis = this.isPeriscopeWakeVisible();
+        out.periscopeExtension = this.periscopeExtension;
+        return out;
     }
 
     public getTorpedoStatus(): TorpedoTubeStatus {
-        const tubes = this.tubeReload.map((r, idx) =>
-            this.tubeLoaded[idx]
-                ? Phaser.Math.Clamp(1 - r / Submarine3D.TUBE_RELOAD_SEC, 0, 1)
-                : 0
-        );
+        const out = this.torpedoStatusBuffer;
+        const tubes = this.tubeReloadBuffer;
         const opTubes = this.damage.operationalTubes;
-        const readyCount = this.tubeReload.filter(
-            (r, idx) => idx < opTubes && this.tubeLoaded[idx] && r <= 0
-        ).length;
+        let readyCount = 0;
+        for (let idx = 0; idx < this.tubeReload.length; idx++) {
+            const r = this.tubeReload[idx];
+            tubes[idx] = this.tubeLoaded[idx]
+                ? Phaser.Math.Clamp(1 - r / Submarine3D.TUBE_RELOAD_SEC, 0, 1)
+                : 0;
+            if (idx < opTubes && this.tubeLoaded[idx] && r <= 0) {
+                readyCount++;
+            }
+        }
         const totalRemaining = this.getTotalTorpedoesRemaining();
         const allowedByDepth = this.getDepthState() !== 'DEEP';
-        return {
-            tubes,
-            readyCount,
-            reserveCount: this.torpedoReserveCount,
-            totalRemaining,
-            maxTotal: Submarine3D.MAX_TORPEDO_TOTAL,
-            canFire: allowedByDepth && readyCount > 0 && this.fireCooldown <= 0,
-            allowedByDepth,
-            operationalTubes: opTubes
-        };
+        out.tubes = tubes;
+        out.readyCount = readyCount;
+        out.reserveCount = this.torpedoReserveCount;
+        out.totalRemaining = totalRemaining;
+        out.maxTotal = Submarine3D.MAX_TORPEDO_TOTAL;
+        out.canFire = allowedByDepth && readyCount > 0 && this.fireCooldown <= 0;
+        out.allowedByDepth = allowedByDepth;
+        out.operationalTubes = opTubes;
+        return out;
     }
 
     public getDeckGunStatus(): DeckGunStatus {
+        const out = this.deckGunStatusBuffer;
         const activeGunners = this.getActiveGunnerCount();
         const allowedByDepth =
             this.getDepthState() === 'SURFACE' &&
             this.crewSystem.state === 'MANNED' &&
             activeGunners > 0 &&
-            this.damage.flak20Mech < SubsystemState.CRITICAL;
+            this.damage.deckGun88Mech < SubsystemState.CRITICAL;
         const reloadRate = activeGunners >= 2 ? 1.0 : activeGunners === 1 ? 0.5 : 0;
         const reloadDuration =
             activeGunners === 1
@@ -1484,24 +1534,23 @@ export class Submarine3D implements SubmarineControllable {
                   : 1;
         const reloadRemainingSec =
             this.deckGunReloading && reloadRate > 0 ? this.deckGunCooldown / reloadRate : 0;
-        return {
-            reloadProgress,
-            reloadRemainingSec,
-            ammoRemaining: this.deckGunAmmo,
-            maxAmmo: Submarine3D.MAX_DECK_GUN_AMMO,
-            canFire:
-                allowedByDepth &&
-                this.deckGunAmmo > 0 &&
-                !this.deckGunReloading &&
-                this.deckGunCooldown <= 0,
-            allowedByDepth,
-            crewState: this.crewSystem.state,
-            activeGunners,
-            isSlewing: this.gunIsSlewing,
-            actualBearingDeg: Phaser.Math.RadToDeg(-this.gunGroup.rotationY),
-            desiredBearingDeg: Phaser.Math.RadToDeg(this.deckGunDesiredBearingRad),
-            rangeM: this.deckGunDesiredDistance
-        };
+        out.reloadProgress = reloadProgress;
+        out.reloadRemainingSec = reloadRemainingSec;
+        out.ammoRemaining = this.deckGunAmmo;
+        out.maxAmmo = Submarine3D.MAX_DECK_GUN_AMMO;
+        out.canFire =
+            allowedByDepth &&
+            this.deckGunAmmo > 0 &&
+            !this.deckGunReloading &&
+            this.deckGunCooldown <= 0;
+        out.allowedByDepth = allowedByDepth;
+        out.crewState = this.crewSystem.state;
+        out.activeGunners = activeGunners;
+        out.isSlewing = this.gunIsSlewing;
+        out.actualBearingDeg = Phaser.Math.RadToDeg(-this.gunGroup.rotationY);
+        out.desiredBearingDeg = Phaser.Math.RadToDeg(this.deckGunDesiredBearingRad);
+        out.rangeM = this.deckGunDesiredDistance;
+        return out;
     }
 
     /** Posição da proa no mundo (origem visual da linha de tiro). */
@@ -2183,10 +2232,11 @@ export class Submarine3D implements SubmarineControllable {
         const depthState = this.getDepthState();
         const effectiveStage = this.getEffectiveThrottleStage();
 
+        const capacityMult = BALANCE_CONFIG.damage.dieselCapacityMult;
         if (depthState === 'SURFACE' && d.fuelPct > 0) {
             const baseBurn = BALANCE_CONFIG.damage.fuelBurnPctPerSec[effectiveStage];
             const burnMult = d.dieselTanks >= SubsystemState.DAMAGED ? 2.0 : 1.0;
-            d.fuelPct = Math.max(0, d.fuelPct - baseBurn * burnMult * dt);
+            d.fuelPct = Math.max(0, d.fuelPct - ((baseBurn * burnMult) / capacityMult) * dt);
         }
 
         if (d.hasFuelLeak && d.fuelPct > 0) {
@@ -2194,7 +2244,7 @@ export class Submarine3D implements SubmarineControllable {
                 d.dieselTanks === SubsystemState.CRITICAL
                     ? BALANCE_CONFIG.damage.criticalLeakPctPerSec
                     : BALANCE_CONFIG.damage.damagedLeakPctPerSec;
-            d.fuelPct = Math.max(0, d.fuelPct - leakRate * dt);
+            d.fuelPct = Math.max(0, d.fuelPct - (leakRate / capacityMult) * dt);
         }
 
         if (d.fuelPct <= 0 && !this.fuelEmptyAnnounced) {

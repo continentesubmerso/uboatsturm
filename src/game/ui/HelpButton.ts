@@ -74,10 +74,11 @@ export class HelpButton extends Phaser.GameObjects.Container {
         const hh = HelpButton.PILL_H * 0.5;
         const bg = this.bgGraphic;
         bg.clear();
-        const fillCol = this.isOpen || this.isHovered || this.isPressed ? 0x102230 : 0x071018;
-        const strokeCol = this.isOpen || this.isHovered || this.isPressed ? 0x62b6d9 : 0x3b5060;
-        bg.fillStyle(fillCol, 0.66);
-        bg.lineStyle(1, strokeCol, this.isOpen || this.isPressed ? 0.8 : this.isHovered ? 0.8 : 0.55);
+        const active = this.isOpen || this.isHovered || this.isPressed;
+        const fillCol = active ? 0x102230 : 0x071018;
+        const strokeCol = active ? 0x62b6d9 : 0x4b687c;
+        bg.fillStyle(fillCol, active ? 0.62 : 0.38);
+        bg.lineStyle(0.85, strokeCol, active ? 0.72 : 0.34);
         bg.fillRoundedRect(-hw, -hh, HelpButton.PILL_W, HelpButton.PILL_H, 5);
         bg.strokeRoundedRect(-hw, -hh, HelpButton.PILL_W, HelpButton.PILL_H, 5);
 
@@ -85,13 +86,14 @@ export class HelpButton extends Phaser.GameObjects.Container {
         icon.clear();
         const ix = 0;
         const color = this.isOpen ? 0x9bf0ff : 0x7fe4ff;
-        icon.lineStyle(1.5, color, 0.95);
+        const iconAlpha = active ? 0.95 : 0.78;
+        icon.lineStyle(1.5, color, iconAlpha);
         icon.beginPath();
         icon.arc(ix, -2.2, 3.4, 3.55, 5.85, false);
         icon.strokePath();
         icon.lineBetween(ix + 2.7, -3.6, ix + 2.1, -2);
         icon.lineBetween(ix + 2.1, -2, ix, -0.5);
-        icon.fillStyle(color, 0.95);
+        icon.fillStyle(color, iconAlpha);
         icon.fillCircle(ix, 3.2, 0.9);
     }
 }

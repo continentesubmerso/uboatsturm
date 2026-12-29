@@ -9,7 +9,7 @@ import {
     sanitizeRoomName
 } from '../game/net/protocol';
 
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+import { CODE_ALPHABET, MULTIPLAYER_MAX_PLAYERS } from '../game/net/sharedConstants';
 
 export interface RoomMember {
     slotId: number;
@@ -31,7 +31,7 @@ export interface RoomState {
     members: Array<RoomMember | null>;
 }
 
-export const MAX_ROOM_PLAYERS = 5;
+export const MAX_ROOM_PLAYERS = MULTIPLAYER_MAX_PLAYERS;
 
 export function generateRoomCode(existing: Set<string>): string {
     for (let attempt = 0; attempt < 32; attempt++) {

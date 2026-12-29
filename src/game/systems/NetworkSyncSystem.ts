@@ -17,7 +17,7 @@ import {
 } from '../GameTypes';
 import { CREW_DIALOGUE_COLORS } from '../config/crewDialogueConfig';
 import { netSession } from '../net/NetSession';
-import { FF_SUB_HIT_RADIUS_M } from '../net/MultiplayerRules';
+import { FF_SUB_HIT_RADIUS_M, MULTIPLAYER_SPAWN_PROTECTION_SEC } from '../net/MultiplayerRules';
 import {
     AI_HIT_VALIDATE_CATALINA_RADIUS_M,
     AI_HIT_VALIDATE_SHIP_RADIUS_M,
@@ -31,6 +31,7 @@ import {
     EVT_CORVETTE_SUNK,
     EVT_FF_WARNING,
     EVT_HUNT_ON,
+    EVT_PLAYER_RESPAWN,
     EVT_RENEGADE_ON,
     EVT_SHIP_SUNK,
     EVT_SUB_DAMAGE,
@@ -104,6 +105,7 @@ export class NetworkSyncSystem {
     private sendAccumSec = 0;
     private snapAccumSec = 0;
     private keyframeAccumSec = 0;
+    private localSpawnProtectionSec = 0;
     private readonly ffResetTimerSec = new Float32Array(5);
     private readonly localStateBuf: SubNetState = {
         x: 0,
@@ -169,6 +171,18 @@ export class NetworkSyncSystem {
         this.combatBridge = combatBridge;
     }
 
+    public activateSpawnProtection(sec = MULTIPLAYER_SPAWN_PROTECTION_SEC): void {
+        this.localSpawnProtectionSec = Math.max(0, sec);
+        const s = session.localSlot;
+        if (s >= 0 && s < this.slotFlags.length) {
+            if (this.localSpawnProtectionSec > 0) {
+                this.slotFlags[s] |= SUB_FLAG_SPAWN_PROTECTED;
+            } else {
+                this.slotFlags[s] &= ~SUB_FLAG_SPAWN_PROTECTED;
+            }
+        }
+    }
+
     public clearLocalRenegadeOnRespawn(): void {
         const s = session.localSlot;
         this.slotFlags[s] &= ~(SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED);
@@ -179,6 +193,10 @@ export class NetworkSyncSystem {
         this.ffResetTimerSec[s] = 0;
         if (this.director) {
             this.director.localIsRenegade = false;
+        }
+        this.activateSpawnProtection(MULTIPLAYER_SPAWN_PROTECTION_SEC);
+        if (session.mode === 'MULTI' && !session.mpMock) {
+            netSession.sendStateEvent(EVT_PLAYER_RESPAWN, s, 0, 0, 0, 0);
         }
     }
 
@@ -260,8 +278,8 @@ export class NetworkSyncSystem {
         kind: 'corvette_shell' | 'catalina_bomb' | 'catalina_strafe',
         x: number,
         z: number
-    ): void {
-        if (session.mode !== 'MULTI' || !session.isHost || session.mpMock) return;
+    ): boolean {
+        if (session.mode !== 'MULTI' || !session.isHost || session.mpMock) return false;
         const weapon =
             kind === 'corvette_shell'
                 ? DMG_WEAPON_CORVETTE_SHELL
@@ -274,13 +292,23 @@ export class NetworkSyncSystem {
                 : kind === 'catalina_bomb'
                   ? AI_IMPACT_NOTIFY_BOMB_M
                   : AI_IMPACT_NOTIFY_STRAFE_M;
+        let notified = false;
         for (let i = 0; i < this.remotes.length; i++) {
             const remote = this.remotes[i];
             if (!remote.active) continue;
+            if ((this.slotFlags[remote.slotId] & SUB_FLAG_SPAWN_PROTECTED) !== 0) continue;
+            if (
+                (kind === 'corvette_shell' || kind === 'catalina_strafe') &&
+                remote.depthState !== 'SURFACE'
+            ) {
+                continue;
+            }
             if (Math.hypot(remote.x - x, remote.z - z) <= radius) {
                 netSession.sendStateEvent(EVT_SUB_DAMAGE, remote.slotId, 0xff, weapon, x, z);
+                notified = true;
             }
         }
+        return notified;
     }
 
     public notifyLocalFlakShot(localSub: Submarine3D): void {
@@ -318,6 +346,15 @@ export class NetworkSyncSystem {
                     localSub.flakMountGroup.rotationY,
                     0
                 );
+            }
+        }
+
+        if (this.localSpawnProtectionSec > 0) {
+            this.localSpawnProtectionSec = Math.max(0, this.localSpawnProtectionSec - dt);
+            if (this.localSpawnProtectionSec <= 0) {
+                this.slotFlags[session.localSlot] &= ~SUB_FLAG_SPAWN_PROTECTED;
+            } else {
+                this.slotFlags[session.localSlot] |= SUB_FLAG_SPAWN_PROTECTED;
             }
         }
 
@@ -482,6 +519,11 @@ export class NetworkSyncSystem {
         if (meta.slotId === session.localSlot) return;
         let idx = this.slotToRemoteIndex[meta.slotId];
         if (!meta.connected) {
+            if (meta.slotId >= 0 && meta.slotId < 5) {
+                this.slotFlags[meta.slotId] = 0;
+                this.ffPoints[meta.slotId] = 0;
+                this.ffResetTimerSec[meta.slotId] = 0;
+            }
             if (idx >= 0) {
                 this.remotes[idx].setActive(false);
                 this.hasPending[idx] = 0;
@@ -633,6 +675,7 @@ export class NetworkSyncSystem {
             if (!cv || !cv.isAlive || Math.hypot(cv.x - hitX, cv.z - hitZ) > AI_HIT_VALIDATE_SHIP_RADIUS_M) return;
             const res = cv.applyNetDamage(weapon, hitX, hitZ);
             if (res.sunkNow) {
+                dir.syncPlayerSunkFreighters();
                 this.handleStateEvent(EVT_CORVETTE_SUNK, attackerSlot, targetIdx, weapon, hitX, hitZ);
                 netSession.sendStateEvent(EVT_CORVETTE_SUNK, attackerSlot, targetIdx, weapon, hitX, hitZ);
             }
@@ -683,7 +726,8 @@ export class NetworkSyncSystem {
                     buf.sunkNow = true;
                     buf.remainingHp = 0;
                     buf.shipName = ship?.name ?? '';
-                    buf.tonnage = ship?.tonnage ?? 0;
+                    buf.tonnage =
+                        ship?.tonnage ?? (eventCode === EVT_CORVETTE_SUNK ? 1450 : 5000);
                     this.combatBridge.handleShipHit(
                         this.localSubRef,
                         buf,
@@ -712,6 +756,17 @@ export class NetworkSyncSystem {
                     const attacker = this.slotCallsigns[b] || `P${b + 1}`;
                     this.combatBridge.handleSubmarineWeaponHit(this.localSubRef, c, x, z, attacker);
                 }
+            }
+            return;
+        }
+        if (eventCode === EVT_PLAYER_RESPAWN) {
+            if (a >= 0 && a < 5) {
+                this.slotFlags[a] &= ~(SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED);
+                this.ffPoints[a] = Math.min(
+                    this.ffPoints[a],
+                    BALANCE_CONFIG.multiplayer.friendlyFire.rehabilitatedPoints
+                );
+                this.ffResetTimerSec[a] = 0;
             }
             return;
         }

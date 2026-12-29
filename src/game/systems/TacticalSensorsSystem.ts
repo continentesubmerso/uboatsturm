@@ -7,8 +7,7 @@ import { TargetShip3D } from '../entities/TargetShip3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import {
     LOOKOUT_360_RANGE_M,
-    LOOKOUT_CORVETTE_RANGE_M,
-    PERISCOPE_OPTICAL_RANGE_M
+    LOOKOUT_CORVETTE_RANGE_M
 } from '../net/sharedConstants';
 import {
     CREW_DIALOGUE_COLORS,
@@ -70,12 +69,33 @@ export class TacticalSensorsSystem {
     /** Alcance de observação em 360° do vigia na ponte calibrado com o horizonte do Atlântico */
     public static readonly LOOKOUT_360_RANGE_M = LOOKOUT_360_RANGE_M;
     public static readonly LOOKOUT_CORVETTE_RANGE_M = LOOKOUT_CORVETTE_RANGE_M;
-    /** Alcance óptico máximo do periscópio em 15m */
-    public static readonly PERISCOPE_OPTICAL_RANGE_M = PERISCOPE_OPTICAL_RANGE_M;
     private static readonly HYDRO_RING_STEP_DEG = 5;
     private static readonly HYDRO_RING_COUNT = 360 / TacticalSensorsSystem.HYDRO_RING_STEP_DEG;
 
+    private static readonly compareSightingsByDist = (
+        a: LookoutSighting,
+        b: LookoutSighting
+    ): number => a.distanceM - b.distanceM;
+
     private readonly world3d: ArcadeWorld3D;
+    private readonly projScratch = { x: 0, y: 0, visible: false };
+    private readonly dirProjScratch = {
+        x: 0,
+        y: 0,
+        inFront: false,
+        onScreen: false,
+        dirX: 0,
+        dirY: 0
+    };
+    private readonly lookoutFreighterIds: string[] = [];
+    private readonly lookoutCorvetteIds: string[] = [];
+    private readonly freighterVisualIds: string[] = [];
+    private readonly corvetteVisualIds: string[] = [];
+    private readonly hydroMerchantIds: string[] = [];
+    private readonly hydroCorvetteIds: string[] = [];
+    private readonly hydroCompassMerchantIds: string[] = [];
+    private readonly hydroCompassCorvetteIds: string[] = [];
+    private readonly catalinaAlertIds: string[] = [];
 
     private targetSpotted = false;
     private lookoutReadyTimer = 0.55;
@@ -115,11 +135,22 @@ export class TacticalSensorsSystem {
             this.freighterAnnounced.push(false);
             this.freighterVisState.push(TargetVisibilityState.HIDDEN);
             this.freighterSpottedAge.push(0);
+            this.lookoutFreighterIds.push(`lookout-freighter-${i}`);
+            this.freighterVisualIds.push(`freighter-visual-${i}`);
+            this.hydroMerchantIds.push(`merchant-${i}`);
+            this.hydroCompassMerchantIds.push(`hydro-merchant-${i}`);
         }
         for (let i = 0; i < maxCorvettes; i++) {
             this.corvetteAnnounced.push(false);
             this.corvetteVisState.push(TargetVisibilityState.HIDDEN);
             this.corvetteSpottedAge.push(0);
+            this.lookoutCorvetteIds.push(`lookout-corvette-${i}`);
+            this.corvetteVisualIds.push(`corvette-visual-${i}`);
+            this.hydroCorvetteIds.push(`corvette-${i}`);
+            this.hydroCompassCorvetteIds.push(`hydro-corvette-${i}`);
+        }
+        for (let i = 0; i < maxCatalinas; i++) {
+            this.catalinaAlertIds.push(`catalina-alert-${i}`);
         }
 
         const maxVessels = maxFreighters + maxCorvettes;
@@ -301,8 +332,18 @@ export class TacticalSensorsSystem {
             const f = freighters[i];
             if (!f.isAlive) {
                 this.freighterAnnounced[i] = false;
-                this.freighterVisState[i] = TargetVisibilityState.HIDDEN;
-                f.setVisibilityTier(TargetVisibilityState.HIDDEN);
+                if (f.state === 'sinking') {
+                    const dist = Math.hypot(f.x - submarine.x, f.z - submarine.z);
+                    const sinkVis =
+                        horizonMax > 0 && dist <= horizonMax + hysteresis
+                            ? TargetVisibilityState.SILHOUETTE_SMOKE
+                            : TargetVisibilityState.HIDDEN;
+                    this.freighterVisState[i] = sinkVis;
+                    f.setVisibilityTier(sinkVis);
+                } else {
+                    this.freighterVisState[i] = TargetVisibilityState.HIDDEN;
+                    f.setVisibilityTier(TargetVisibilityState.HIDDEN);
+                }
                 continue;
             }
             const dist = Math.hypot(f.x - submarine.x, f.z - submarine.z);
@@ -369,8 +410,18 @@ export class TacticalSensorsSystem {
             const cv = corvettes[i];
             if (!cv.isAlive) {
                 this.corvetteAnnounced[i] = false;
-                this.corvetteVisState[i] = TargetVisibilityState.HIDDEN;
-                cv.setVisibilityTier(TargetVisibilityState.HIDDEN);
+                if (cv.state === 'sinking') {
+                    const dist = Math.hypot(cv.x - submarine.x, cv.z - submarine.z);
+                    const sinkVis =
+                        horizonMax > 0 && dist <= horizonMax + hysteresis
+                            ? TargetVisibilityState.SILHOUETTE_SMOKE
+                            : TargetVisibilityState.HIDDEN;
+                    this.corvetteVisState[i] = sinkVis;
+                    cv.setVisibilityTier(sinkVis);
+                } else {
+                    this.corvetteVisState[i] = TargetVisibilityState.HIDDEN;
+                    cv.setVisibilityTier(TargetVisibilityState.HIDDEN);
+                }
                 continue;
             }
 
@@ -452,11 +503,12 @@ export class TacticalSensorsSystem {
                 f.y + 4.5,
                 f.z,
                 screenW,
-                screenH
+                screenH,
+                this.dirProjScratch
             );
 
             const slot = this.lookoutSightingsPool[poolIdx++];
-            slot.id = `lookout-freighter-${i}`;
+            slot.id = this.lookoutFreighterIds[i] ?? 'lookout-freighter';
             slot.kind = 'freighter';
             slot.name = f.name;
             slot.bearingDeg = brg;
@@ -486,11 +538,12 @@ export class TacticalSensorsSystem {
                 cv.y + 4.0,
                 cv.z,
                 screenW,
-                screenH
+                screenH,
+                this.dirProjScratch
             );
 
             const slot = this.lookoutSightingsPool[poolIdx++];
-            slot.id = `lookout-corvette-${i}`;
+            slot.id = this.lookoutCorvetteIds[i] ?? 'lookout-corvette';
             slot.kind = 'corvette';
             slot.name = cv.name;
             slot.bearingDeg = brg;
@@ -507,7 +560,7 @@ export class TacticalSensorsSystem {
             this.activeLookoutSightings.push(slot);
         }
 
-        this.activeLookoutSightings.sort((a, b) => a.distanceM - b.distanceM);
+        this.activeLookoutSightings.sort(TacticalSensorsSystem.compareSightingsByDist);
 
         let notice = '';
         if (this.activeLookoutSightings.length > 0) {
@@ -636,12 +689,26 @@ export class TacticalSensorsSystem {
         for (let i = 0; i < freighters.length; i++) {
             const f = freighters[i];
             if (!f.isAlive) continue;
-            evaluateCandidate(`merchant-${i}`, 'merchant', 'MERCHANT', f.x, f.z, f.getVelocityXZ());
+            evaluateCandidate(
+                this.hydroMerchantIds[i] ?? 'merchant',
+                'merchant',
+                'MERCHANT',
+                f.x,
+                f.z,
+                f.getVelocityXZ()
+            );
         }
         for (let i = 0; i < corvettes.length; i++) {
             const cv = corvettes[i];
             if (!cv.isAlive) continue;
-            evaluateCandidate(`corvette-${i}`, 'corvette', 'CORVETTE', cv.x, cv.z, cv.getVelocityXZ());
+            evaluateCandidate(
+                this.hydroCorvetteIds[i] ?? 'corvette',
+                'corvette',
+                'CORVETTE',
+                cv.x,
+                cv.z,
+                cv.getVelocityXZ()
+            );
         }
 
         const subCenter = this.world3d.projectToScreen(
@@ -649,7 +716,8 @@ export class TacticalSensorsSystem {
             submarine.y,
             submarine.z,
             screenW,
-            screenH
+            screenH,
+            this.projScratch
         );
         out.subCenter.x = subCenter.x;
         out.subCenter.y = subCenter.y;
@@ -662,7 +730,14 @@ export class TacticalSensorsSystem {
             const rad = Phaser.Math.DegToRad(trueDeg);
             const px = submarine.x + Math.sin(rad) * ringRadiusWorld;
             const pz = submarine.z - Math.cos(rad) * ringRadiusWorld;
-            const proj = this.world3d.projectToScreen(px, submarine.y, pz, screenW, screenH);
+            const proj = this.world3d.projectToScreen(
+                px,
+                submarine.y,
+                pz,
+                screenW,
+                screenH,
+                this.projScratch
+            );
             pt.x = proj.x;
             pt.y = proj.y;
             pt.trueDeg = trueDeg;
@@ -709,7 +784,7 @@ export class TacticalSensorsSystem {
                 const dist = Math.hypot(dx, dz);
 
                 const slot = this.compassMarkersPool[poolIdx++];
-                slot.id = `freighter-visual-${i}`;
+                slot.id = this.freighterVisualIds[i] ?? 'freighter-visual';
                 slot.kind = 'freighter';
                 slot.bearingDeg = Phaser.Math.Wrap(
                     Phaser.Math.RadToDeg(Math.atan2(dx, -dz)),
@@ -727,15 +802,12 @@ export class TacticalSensorsSystem {
                 const cv = corvettes[i];
                 const visState = this.corvetteVisState[i];
                 if (!cv.isAlive || visState !== TargetVisibilityState.IDENTIFIED) continue;
-                if (depthState === 'SURFACE') {
-                    continue;
-                }
                 const dx = cv.x - submarine.x;
                 const dz = cv.z - submarine.z;
                 const dist = Math.hypot(dx, dz);
 
                 const slot = this.compassMarkersPool[poolIdx++];
-                slot.id = `corvette-visual-${i}`;
+                slot.id = this.corvetteVisualIds[i] ?? 'corvette-visual';
                 slot.kind = 'corvette';
                 slot.bearingDeg = Phaser.Math.Wrap(
                     Phaser.Math.RadToDeg(Math.atan2(dx, -dz)),
@@ -752,7 +824,10 @@ export class TacticalSensorsSystem {
             for (let i = 0; i < hydroContacts.length; i++) {
                 const hc = hydroContacts[i];
                 const slot = this.compassMarkersPool[poolIdx++];
-                slot.id = `hydro-${hc.id}`;
+                slot.id =
+                    hc.kind === 'corvette'
+                        ? (this.hydroCompassCorvetteIds[i] ?? 'hydro-corvette')
+                        : (this.hydroCompassMerchantIds[i] ?? 'hydro-merchant');
                 slot.kind = hc.kind === 'corvette' ? 'hydro-corvette' : 'hydro-merchant';
                 slot.bearingDeg = hc.trueBearingDeg;
                 slot.arcWidthDeg = hc.arcWidthDeg;
@@ -767,7 +842,7 @@ export class TacticalSensorsSystem {
             const catStatus = catalinas[i].getStatus(submarine.x, submarine.z);
             if (!catStatus.active || catStatus.phase === 'departing') continue;
             const slot = this.compassMarkersPool[poolIdx++];
-            slot.id = `catalina-alert-${i}`;
+            slot.id = this.catalinaAlertIds[i] ?? 'catalina-alert';
             slot.kind = 'catalina';
             slot.bearingDeg = catStatus.bearingDeg;
             slot.arcWidthDeg = undefined;

@@ -1,5 +1,4 @@
 import { degToRad } from '../core/MathUtil.js';
-import { ATLANTIC_GEO } from '../entities/AtlanticGeography.js';
 export {
     MULTIPLAYER_MAX_PLAYERS,
     FF_SUB_HIT_RADIUS_M,
@@ -9,7 +8,6 @@ export {
     FF_RESET_INTERVAL_SEC,
     FF_REHABILITATED_POINTS,
     FF_PENALTY_GRT_PER_HIT,
-    CATALINA_UNLOCK_MERCHANTS_SUNK,
     CATALINA_RESPAWN_MIN_SEC,
     CATALINA_RESPAWN_MAX_SEC
 } from './sharedConstants.js';
@@ -87,12 +85,6 @@ export function testSubHullCircleHit(
     }
     return false;
 }
-
-export const CATALINA_SECTOR_BOUNDS: readonly CatalinaSectorBound[] = [
-    { zone: 'US_COAST', minX: -4350, maxX: ATLANTIC_GEO.ZONE_WEST_X, spawnX: -4050, minZ: -1950, maxZ: 1950 },
-    { zone: 'MID_ATLANTIC', minX: ATLANTIC_GEO.ZONE_WEST_X, maxX: ATLANTIC_GEO.ZONE_EAST_X, spawnX: -1200, minZ: -1950, maxZ: 1950 },
-    { zone: 'BISCAY_CHANNEL', minX: ATLANTIC_GEO.ZONE_EAST_X, maxX: 4350, spawnX: 3000, minZ: -1950, maxZ: 1950 }
-];
 
 export function getCatalinaSlotForZone(zone: 'US_COAST' | 'MID_ATLANTIC' | 'BISCAY_CHANNEL'): number {
     if (zone === 'US_COAST') return 0;

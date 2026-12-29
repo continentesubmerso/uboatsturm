@@ -39,6 +39,7 @@ export class DepthLever extends Phaser.GameObjects.Container {
     private actualDepthGraphic: Phaser.GameObjects.Graphics;
     private readoutText: Phaser.GameObjects.Text;
     private crashBtnBg: Phaser.GameObjects.Rectangle;
+    private crashIconGraphic: Phaser.GameObjects.Graphics;
     private crashBtnText: Phaser.GameObjects.Text;
     private readonly stopLabels: Phaser.GameObjects.Text[] = [];
 
@@ -85,15 +86,19 @@ export class DepthLever extends Phaser.GameObjects.Container {
             })
             .setOrigin(0.5);
 
-        // Pílula minimalista de CRASH DIVE logo acima
-        const crashY = -DepthLever.PANEL_H / 2 - 12;
+        // Pílula minimalista de CRASH DIVE afastada acima do painel DEPTH
+        const crashX = 3;
+        const crashY = -DepthLever.PANEL_H / 2 - 28;
         this.crashBtnBg = scene.add
-            .rectangle(0, crashY, DepthLever.PANEL_W, 18, 0x3b1414, 0.68)
-            .setStrokeStyle(1, 0xd84c42, 0.75)
+            .rectangle(crashX, crashY, 78, 20, 0x3b1414, 0.62)
+            .setStrokeStyle(1, 0xd84c42, 0.72)
             .setInteractive({ useHandCursor: true });
 
+        this.crashIconGraphic = scene.add.graphics();
+        this.drawCrashIcon(crashX - 29, crashY);
+
         this.crashBtnText = scene.add
-            .text(0, crashY, 'CRASH DIVE', {
+            .text(crashX + 6, crashY, 'CRASH DIVE', {
                 fontFamily: 'monospace',
                 fontSize: '8.5px',
                 fontStyle: 'bold',
@@ -115,6 +120,7 @@ export class DepthLever extends Phaser.GameObjects.Container {
             title,
             this.readoutText,
             this.crashBtnBg,
+            this.crashIconGraphic,
             this.crashBtnText
         ]);
 
@@ -240,16 +246,21 @@ export class DepthLever extends Phaser.GameObjects.Container {
                 this.isDragging = false;
                 this.setValue(0, false);
                 this.crashBtnText.setText('EMERG');
-                this.crashBtnBg.setFillStyle(0x282e36, 0.65);
+                this.crashBtnText.x = 3;
+                this.crashIconGraphic.setVisible(false);
+                this.crashBtnBg.setFillStyle(0x282e36, 0.55);
             } else {
-                this.crashBtnText.setText('CRASH');
-                this.crashBtnBg.setFillStyle(0x3b1414, 0.68);
+                this.crashBtnText.setText('CRASH DIVE');
+                this.crashBtnText.x = 9;
+                this.crashIconGraphic.setVisible(true);
+                this.crashBtnBg.setFillStyle(0x3b1414, 0.62);
             }
         }
 
         if (!emergencySurfacing) {
             this.crashBtnBg.setAlpha(blockCrash ? 0.35 : 1);
             this.crashBtnText.setAlpha(blockCrash ? 0.4 : 1);
+            this.crashIconGraphic.setAlpha(blockCrash ? 0.4 : 1);
         }
         // stopLabels: 0=0m, 1=15m, 2=50m
         if (this.stopLabels[1]) {
@@ -326,12 +337,26 @@ export class DepthLever extends Phaser.GameObjects.Container {
         g.strokeRoundedRect(DepthLever.TRACK_X - 10, -4.5, 20, 9, 3);
     }
 
+    private drawCrashIcon(cx: number, cy: number): void {
+        const g = this.crashIconGraphic;
+        g.clear();
+        g.lineStyle(1.4, 0xff9b8e, 0.95);
+        for (let i = 0; i < 2; i++) {
+            const oy = cy - 2.2 + i * 4.4;
+            g.beginPath();
+            g.moveTo(cx - 3.2, oy - 1.5);
+            g.lineTo(cx, oy + 1.5);
+            g.lineTo(cx + 3.2, oy - 1.5);
+            g.strokePath();
+        }
+    }
+
     private drawBackground(g: Phaser.GameObjects.Graphics): void {
         const hw = DepthLever.PANEL_W / 2;
         const hh = DepthLever.PANEL_H / 2;
 
-        g.fillStyle(0x071018, 0.58);
-        g.lineStyle(1, 0x3b5060, 0.52);
+        g.fillStyle(0x071018, 0.42);
+        g.lineStyle(0.85, 0x4b687c, 0.38);
         g.fillRoundedRect(-hw, -hh, DepthLever.PANEL_W, DepthLever.PANEL_H, 7);
         g.strokeRoundedRect(-hw, -hh, DepthLever.PANEL_W, DepthLever.PANEL_H, 7);
 

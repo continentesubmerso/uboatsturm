@@ -41,7 +41,12 @@ import {
     MULTIPLAYER_MAX_PLAYERS,
     MAX_ROOMS,
     MAX_OPEN_ROOMS,
+    MAX_CALLSIGN_LEN,
+    MAX_ROOM_NAME_LEN,
+    ROOM_CODE_LEN,
     SLOT_DEDICATED,
+    SLOT_RELAY,
+    FIRE_WEAPON_CORVETTE_SHELL,
     FIRE_PROXIMITY_RADIUS_SQ,
     RATE_LIMIT_MSG_PER_SEC,
     RATE_LIMIT_MAX_STRIKES,
@@ -106,12 +111,112 @@ export class LobbyDO {
         this.rooms = new Map();
         this.lobbySubscribers = new Set();
         this.meta = new Map();
+        this.restoreFromHibernation();
+    }
+
+    persistWsAttachment(ws) {
+        if (typeof ws?.serializeAttachment !== 'function') return;
+        const info = this.meta.get(ws);
+        if (!info) return;
+        const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
+        const m =
+            room && info.slotId >= 0 && info.slotId < MAX_PLAYERS
+                ? room.members[info.slotId]
+                : null;
+        try {
+            ws.serializeAttachment({
+                roomCode: info.roomCode,
+                slotId: info.slotId,
+                isDedicated: info.isDedicated,
+                isLobbySubscriber: this.lobbySubscribers.has(ws),
+                callsign: m ? m.callsign : '',
+                emblemId: m ? m.emblemId : 0,
+                flags: m ? m.flags : 0,
+                ffPoints: m ? m.ffPoints : 0,
+                roomMeta: room
+                    ? {
+                          code: room.code,
+                          name: room.name,
+                          isPublic: room.isPublic,
+                          hostSlot: room.hostSlot,
+                          hostType: room.hostType,
+                          hostEpoch: room.hostEpoch
+                      }
+                    : null
+            });
+        } catch {
+            // ignore in non-hibernation environments
+        }
+    }
+
+    restoreFromHibernation() {
+        if (typeof this.ctx?.getWebSockets !== 'function') return;
+        const sockets = this.ctx.getWebSockets();
+        const now = Date.now();
+        for (let i = 0; i < sockets.length; i++) {
+            const ws = sockets[i];
+            if (typeof ws.deserializeAttachment !== 'function') continue;
+            let att;
+            try {
+                att = ws.deserializeAttachment();
+            } catch {
+                continue;
+            }
+            if (!att || typeof att !== 'object') continue;
+            const info = {
+                roomCode: typeof att.roomCode === 'string' ? att.roomCode : null,
+                slotId: typeof att.slotId === 'number' ? att.slotId : -1,
+                isDedicated: Boolean(att.isDedicated),
+                winStartMs: 0,
+                msgCount: 0,
+                strikes: 0
+            };
+            this.meta.set(ws, info);
+            if (att.isLobbySubscriber) {
+                this.lobbySubscribers.add(ws);
+            }
+            if (info.roomCode && att.roomMeta) {
+                let room = this.rooms.get(info.roomCode);
+                if (!room) {
+                    room = {
+                        code: att.roomMeta.code,
+                        name: att.roomMeta.name,
+                        isPublic: Boolean(att.roomMeta.isPublic),
+                        hostSlot: att.roomMeta.hostSlot ?? 0,
+                        hostType: att.roomMeta.hostType ?? 0,
+                        hostEpoch: att.roomMeta.hostEpoch ?? 1,
+                        lastKeyframe: null,
+                        members: [null, null, null, null, null],
+                        dedicatedWs: null
+                    };
+                    this.rooms.set(room.code, room);
+                }
+                if (info.slotId === SLOT_DEDICATED) {
+                    room.dedicatedWs = ws;
+                } else if (info.slotId >= 0 && info.slotId < MAX_PLAYERS) {
+                    room.members[info.slotId] = {
+                        slotId: info.slotId,
+                        callsign: att.callsign || `P${info.slotId + 1}`,
+                        emblemId: att.emblemId ?? 0,
+                        flags: att.flags ?? 0,
+                        ffPoints: att.ffPoints ?? 0,
+                        connected: true,
+                        ws,
+                        x: 0,
+                        z: 0,
+                        hasPos: false,
+                        lastStateMs: now,
+                        lastActivityMs: now
+                    };
+                }
+            }
+        }
     }
 
     makeCode() {
         for (let a = 0; a < 32; a++) {
             let code = '';
-            for (let i = 0; i < 6; i++) {
+            for (let i = 0; i < ROOM_CODE_LEN; i++) {
                 code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
             }
             if (!this.rooms.has(code)) return code;
@@ -162,16 +267,16 @@ export class LobbyDO {
         const dv = new DataView(buf);
         const u8 = new Uint8Array(buf);
         dv.setUint8(0, MSG_ROOM_LIST);
-        dv.setUint8(1, 0xfe);
+        dv.setUint8(1, SLOT_RELAY);
         dv.setUint16(2, 0, true);
         dv.setUint8(4, list.length);
         let pos = 5;
         for (let i = 0; i < list.length; i++) {
             const item = list[i];
-            writeAscii(u8, pos, 6, item.code);
-            pos += 6;
-            writeAscii(u8, pos, 20, item.name);
-            pos += 20;
+            writeAscii(u8, pos, ROOM_CODE_LEN, item.code);
+            pos += ROOM_CODE_LEN;
+            writeAscii(u8, pos, MAX_ROOM_NAME_LEN, item.name);
+            pos += MAX_ROOM_NAME_LEN;
             dv.setUint8(pos++, item.players);
             dv.setUint8(pos++, item.maxPlayers);
             dv.setUint8(pos++, item.hostType);
@@ -192,18 +297,20 @@ export class LobbyDO {
         }
     }
 
-    sendJoinAck(ws, result, slotId, hostSlot, hostEpoch) {
+    sendJoinAck(ws, result, slotId, hostSlot, hostEpoch, roomCode = '') {
         const buf = new ArrayBuffer(4 + 24);
         const dv = new DataView(buf);
+        const u8 = new Uint8Array(buf);
         dv.setUint8(0, MSG_JOIN_ACK);
-        dv.setUint8(1, 0xfe);
+        dv.setUint8(1, SLOT_RELAY);
         dv.setUint16(2, 0, true);
         dv.setUint8(4, result);
         dv.setUint8(5, slotId);
         dv.setUint8(6, hostSlot);
         dv.setUint8(7, hostEpoch);
         dv.setUint32(8, Date.now() >>> 0, true);
-        ws.send(new Uint8Array(buf));
+        writeAscii(u8, 12, ROOM_CODE_LEN, roomCode);
+        ws.send(u8);
     }
 
     sendPlayerMeta(targetWs, m) {
@@ -211,11 +318,11 @@ export class LobbyDO {
         const dv = new DataView(buf);
         const u8 = new Uint8Array(buf);
         dv.setUint8(0, MSG_PLAYER_META);
-        dv.setUint8(1, 0xfe);
+        dv.setUint8(1, SLOT_RELAY);
         dv.setUint16(2, 0, true);
         dv.setUint8(4, m.slotId);
         dv.setUint8(5, m.connected ? 1 : 0);
-        writeAscii(u8, 6, 15, m.callsign);
+        writeAscii(u8, 6, MAX_CALLSIGN_LEN, m.callsign);
         dv.setUint8(21, m.emblemId);
         dv.setUint8(22, m.flags);
         dv.setUint8(23, m.ffPoints);
@@ -263,7 +370,7 @@ export class LobbyDO {
         const buf = new ArrayBuffer(7);
         const dv = new DataView(buf);
         dv.setUint8(0, MSG_HOST_TRANSFER);
-        dv.setUint8(1, 0xfe);
+        dv.setUint8(1, SLOT_RELAY);
         dv.setUint16(2, 0, true);
         dv.setUint8(4, room.hostSlot);
         dv.setUint8(5, room.hostEpoch);
@@ -272,10 +379,16 @@ export class LobbyDO {
         const newHost = room.members[room.hostSlot];
         if (newHost && room.lastKeyframe) {
             try {
-                newHost.ws.send(room.lastKeyframe);
+                const kf = new Uint8Array(room.lastKeyframe);
+                if (kf.byteLength > 4) kf[4] = room.hostEpoch & 0xff;
+                newHost.ws.send(kf);
             } catch {
                 // ignore
             }
+        }
+        for (let i = 0; i < MAX_PLAYERS; i++) {
+            const m = room.members[i];
+            if (m) this.persistWsAttachment(m.ws);
         }
     }
 
@@ -315,13 +428,32 @@ export class LobbyDO {
 
         if (slotId === SLOT_DEDICATED) {
             if (room.dedicatedWs === ws) room.dedicatedWs = null;
+            for (let i = 0; i < MAX_PLAYERS; i++) {
+                const m = room.members[i];
+                if (m) {
+                    const mInfo = this.meta.get(m.ws);
+                    if (mInfo) {
+                        mInfo.roomCode = null;
+                        mInfo.slotId = -1;
+                    }
+                    this.persistWsAttachment(m.ws);
+                    try {
+                        m.ws.close(1000, 'Dedicated host disconnected');
+                    } catch {
+                        // ignore
+                    }
+                }
+                room.members[i] = null;
+            }
             this.rooms.delete(room.code);
+            this.persistWsAttachment(ws);
             this.broadcastLobby();
             return;
         }
 
         const departing = room.members[slotId];
         room.members[slotId] = null;
+        this.persistWsAttachment(ws);
         if (departing) {
             const gone = { ...departing, connected: false };
             for (let i = 0; i < MAX_PLAYERS; i++) {
@@ -332,6 +464,13 @@ export class LobbyDO {
                     } catch {
                         // ignore
                     }
+                }
+            }
+            if (room.dedicatedWs) {
+                try {
+                    this.sendPlayerMeta(room.dedicatedWs, gone);
+                } catch {
+                    // ignore
                 }
             }
         }
@@ -398,31 +537,37 @@ export class LobbyDO {
 
         const info = this.getMeta(ws);
         const now = Date.now();
-        if (now - info.winStartMs >= 1000) {
-            if (info.msgCount <= RATE_LIMIT_MSG_PER_SEC) info.strikes = 0;
-            info.winStartMs = now;
-            info.msgCount = 0;
-        }
-        info.msgCount++;
-        if (info.msgCount > RATE_LIMIT_MSG_PER_SEC) {
-            if (info.msgCount === RATE_LIMIT_MSG_PER_SEC + 1) {
-                info.strikes++;
-                if (info.strikes >= RATE_LIMIT_MAX_STRIKES) {
-                    ws.close(1008, 'Rate limit exceeded');
-                }
+        if (!info.isDedicated) {
+            if (now - info.winStartMs >= 1000) {
+                if (info.msgCount <= RATE_LIMIT_MSG_PER_SEC) info.strikes = 0;
+                info.winStartMs = now;
+                info.msgCount = 0;
             }
-            return;
+            info.msgCount++;
+            if (info.msgCount > RATE_LIMIT_MSG_PER_SEC) {
+                if (info.msgCount === RATE_LIMIT_MSG_PER_SEC + 1) {
+                    info.strikes++;
+                    if (info.strikes >= RATE_LIMIT_MAX_STRIKES) {
+                        ws.close(1008, 'Rate limit exceeded');
+                    }
+                }
+                return;
+            }
         }
 
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const type = dv.getUint8(0);
-        if (type !== MSG_WORLD_SNAPSHOT && type !== MSG_WORLD_KEYFRAME && bytes.byteLength > MAX_CLIENT_FRAME_BYTES) {
+        const activeRoom = info.roomCode ? this.rooms.get(info.roomCode) : null;
+        const isActiveHost = Boolean(activeRoom && info.slotId === activeRoom.hostSlot);
+        if (
+            bytes.byteLength > MAX_CLIENT_FRAME_BYTES &&
+            (!isActiveHost || (type !== MSG_WORLD_SNAPSHOT && type !== MSG_WORLD_KEYFRAME))
+        ) {
             ws.close(1009, 'Client frame too large');
             return;
         }
-        if (info.roomCode && info.slotId >= 0 && info.slotId < MAX_PLAYERS) {
-            const room = this.rooms.get(info.roomCode);
-            const m = room ? room.members[info.slotId] : null;
+        if (activeRoom && info.slotId >= 0 && info.slotId < MAX_PLAYERS) {
+            const m = activeRoom.members[info.slotId];
             if (m) m.lastActivityMs = now;
         }
 
@@ -435,12 +580,14 @@ export class LobbyDO {
                     : '';
             if (role === 1 && (!expectedToken || token === expectedToken)) {
                 info.isDedicated = true;
+                this.persistWsAttachment(ws);
             }
             return;
         }
 
         if (type === MSG_ROOM_LIST_SUBSCRIBE) {
             this.lobbySubscribers.add(ws);
+            this.persistWsAttachment(ws);
             ws.send(this.encodeRoomList());
             return;
         }
@@ -463,9 +610,11 @@ export class LobbyDO {
                 return;
             }
             const isPublic = dv.getUint8(4) !== 0;
-            const name = readAscii(dv, 5, 20).replace(/[^A-Za-z0-9 ]/g, '').trim() || 'Patrol';
-            const callsign = readAscii(dv, 25, 15);
-            const emblemId = dv.getUint8(40);
+            const name =
+                readAscii(dv, 5, MAX_ROOM_NAME_LEN).replace(/[^A-Za-z0-9 ]/g, '').trim() ||
+                'Patrol';
+            const callsign = readAscii(dv, 25, MAX_CALLSIGN_LEN);
+            const emblemId = dv.getUint8(40) & 0x07;
             if (!CALLSIGN_RE.test(callsign)) {
                 this.sendJoinAck(ws, 3, 0, 0, 0);
                 return;
@@ -486,7 +635,8 @@ export class LobbyDO {
                 this.rooms.set(code, room);
                 info.roomCode = code;
                 info.slotId = SLOT_DEDICATED;
-                this.sendJoinAck(ws, 0, SLOT_DEDICATED, SLOT_DEDICATED, 1);
+                this.persistWsAttachment(ws);
+                this.sendJoinAck(ws, 0, SLOT_DEDICATED, SLOT_DEDICATED, 1, code);
                 this.broadcastLobby();
                 return;
             }
@@ -518,16 +668,17 @@ export class LobbyDO {
             this.rooms.set(code, room);
             info.roomCode = code;
             info.slotId = 0;
-            this.sendJoinAck(ws, 0, 0, 0, 1);
+            this.persistWsAttachment(ws);
+            this.sendJoinAck(ws, 0, 0, 0, 1, code);
             this.sendPlayerMeta(ws, member);
             this.broadcastLobby();
             return;
         }
         if (type === MSG_JOIN && bytes.byteLength >= 26) {
             this.removeMember(ws);
-            const code = readAscii(dv, 4, 6).toUpperCase();
-            const callsign = readAscii(dv, 10, 15);
-            const emblemId = dv.getUint8(25);
+            const code = readAscii(dv, 4, ROOM_CODE_LEN).toUpperCase();
+            const callsign = readAscii(dv, 10, MAX_CALLSIGN_LEN);
+            const emblemId = dv.getUint8(25) & 0x07;
             if (!CALLSIGN_RE.test(callsign)) {
                 this.sendJoinAck(ws, 3, 0, 0, 0);
                 return;
@@ -567,12 +718,20 @@ export class LobbyDO {
             room.members[freeSlot] = member;
             info.roomCode = code;
             info.slotId = freeSlot;
-            this.sendJoinAck(ws, 0, freeSlot, room.hostSlot, room.hostEpoch);
+            this.persistWsAttachment(ws);
+            this.sendJoinAck(ws, 0, freeSlot, room.hostSlot, room.hostEpoch, code);
             for (let i = 0; i < MAX_PLAYERS; i++) {
                 const m = room.members[i];
                 if (m) {
                     this.sendPlayerMeta(ws, m);
                     if (m.ws !== ws) this.sendPlayerMeta(m.ws, member);
+                }
+            }
+            if (room.dedicatedWs) {
+                try {
+                    this.sendPlayerMeta(room.dedicatedWs, member);
+                } catch {
+                    // ignore
                 }
             }
             this.broadcastLobby();
@@ -606,6 +765,12 @@ export class LobbyDO {
         if (type === MSG_FIRE) {
             const room = info.roomCode ? this.rooms.get(info.roomCode) : null;
             if (!room) return;
+            if (bytes.byteLength >= 5) {
+                const weapon = dv.getUint8(4);
+                if (weapon >= FIRE_WEAPON_CORVETTE_SHELL && info.slotId !== room.hostSlot) {
+                    return;
+                }
+            }
             bytes[1] = info.slotId & 0xff;
             if (bytes.byteLength >= 18) {
                 const fx = dv.getFloat32(6, true);

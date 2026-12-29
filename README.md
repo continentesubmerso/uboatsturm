@@ -1,4 +1,4 @@
-# UBOAT Sturm — v0.6.39
+# UBOAT Sturm — v0.6.42
 
 ![UBOAT Sturm](public/assets/uboat.svg)
 

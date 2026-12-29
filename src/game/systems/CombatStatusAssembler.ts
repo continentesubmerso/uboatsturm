@@ -238,16 +238,14 @@ export class CombatStatusAssembler {
         out.canEnterFlakCam = flakStatus.allowedByDepth && flakStatus.activeGunners > 0;
         const catScreen = out.catalinaScreen;
         if (nearestCatalina) {
-            const projected = world3d.projectToScreen(
+            world3d.projectToScreen(
                 nearestCatalina.x,
                 nearestCatalina.y + 2.4,
                 nearestCatalina.z,
                 width,
-                height
+                height,
+                catScreen
             );
-            catScreen.x = projected.x;
-            catScreen.y = projected.y;
-            catScreen.visible = projected.visible;
         } else {
             catScreen.x = -9999;
             catScreen.y = -9999;

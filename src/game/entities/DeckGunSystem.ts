@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { BALANCE_CONFIG } from '../config/balanceConfig';
 import { ArcadeWorld3D, Node3D } from '../engine3d/ArcadeWorld3D';
 import { Effects3D } from '../engine3d/Effects3D';
 import { buildEllipticalHullZ } from '../engine3d/Geometry3D';
@@ -8,7 +9,7 @@ import type { ShipHitResult } from './TargetShip3D';
 import type { ObstacleCircle } from './TorpedoSystem';
 
 export interface ShellTargetable {
-    testShellHit(wx: number, wz: number, blastRadius?: number): ShipHitResult;
+    testShellHit(wx: number, wz: number, blastRadius?: number, dryRun?: boolean): ShipHitResult;
     isNearAimPoint?(wx: number, wz: number, radius: number): boolean;
 }
 
@@ -33,9 +34,11 @@ interface ActiveShell {
  * - Simula voo balístico com velocidade, elevação e gravidade compartilhadas pela prévia.
  */
 export class DeckGunSystem {
-    public static readonly MIN_RANGE = 38;
-    public static readonly MAX_RANGE = 860;
-    public static readonly MAX_ARC_RAD = Phaser.Math.DegToRad(142);
+    public static readonly MIN_RANGE: number = BALANCE_CONFIG.submarine.deckGun88.minRangeM;
+    public static readonly MAX_RANGE: number = BALANCE_CONFIG.submarine.deckGun88.maxRangeM;
+    public static readonly MAX_ARC_RAD = Phaser.Math.DegToRad(
+        BALANCE_CONFIG.submarine.deckGun88.maxArcDeg
+    );
     public static readonly SHELL_SPEED = 112;
     public static readonly GRAVITY = 9.81;
     private static readonly PREVIEW_DOT_COUNT = 12;
@@ -310,7 +313,8 @@ export class DeckGunSystem {
         onShipHit?: (res: ShipHitResult, x: number, z: number) => void,
         onWaterSplash?: (x: number, z: number) => void,
         onObstacleHit?: (x: number, z: number) => void,
-        localSub?: { x: number; y: number; z: number; headingRad: number; depthM: number }
+        localSub?: { x: number; y: number; z: number; headingRad: number; depthM: number },
+        readOnlyHits = false
     ): void {
         for (let i = 0; i < this.pool.length; i++) {
             const s = this.pool[i];
@@ -387,7 +391,7 @@ export class DeckGunSystem {
                 }
                 let hitShip = false;
                 for (let k = 0; k < targets.length; k++) {
-                    const res = targets[k].testShellHit(x, z, 4.4);
+                    const res = targets[k].testShellHit(x, z, 4.4, readOnlyHits);
                     if (res.hit) {
                         hitShip = true;
                         onShipHit?.(res, x, z);

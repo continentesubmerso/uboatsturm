@@ -27,7 +27,7 @@ export interface ThrottleStageMeta {
 }
 
 export const THROTTLE_STAGE_META: Record<ThrottleStage, ThrottleStageMeta> = {
-    ZURUCK: { stage: 'ZURUCK', label: 'ZURÜCK', fractionLabel: 'RÉ' },
+    ZURUCK: { stage: 'ZURUCK', label: 'ZURÜCK', fractionLabel: '' },
     STOPP: { stage: 'STOPP', label: 'STOPP', fractionLabel: '0' },
     KF: { stage: 'KF', label: 'KF', fractionLabel: '1/3' },
     HF: { stage: 'HF', label: 'HF', fractionLabel: '2/3' },
@@ -81,7 +81,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0,
             aiDetectionMult: 0.82,
             hydrophoneArcDeg: 28,
-            hydrophoneRangeM: 600
+            hydrophoneRangeM: 2350
         },
         STOPP: {
             propulsion: 'DIESEL',
@@ -93,7 +93,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0,
             aiDetectionMult: 0.72,
             hydrophoneArcDeg: 14,
-            hydrophoneRangeM: 900
+            hydrophoneRangeM: 3500
         },
         KF: {
             propulsion: 'DIESEL',
@@ -105,7 +105,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0,
             aiDetectionMult: 0.92,
             hydrophoneArcDeg: 18,
-            hydrophoneRangeM: 800
+            hydrophoneRangeM: 3100
         },
         HF: {
             propulsion: 'DIESEL',
@@ -117,7 +117,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0,
             aiDetectionMult: 1.18,
             hydrophoneArcDeg: 38,
-            hydrophoneRangeM: 550
+            hydrophoneRangeM: 2150
         },
         AK: {
             propulsion: 'DIESEL',
@@ -129,7 +129,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0,
             aiDetectionMult: 1.38,
             hydrophoneArcDeg: 58,
-            hydrophoneRangeM: 400
+            hydrophoneRangeM: 1550
         }
     },
 
@@ -144,7 +144,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.2,
             aiDetectionMult: 0.32,
             hydrophoneArcDeg: 22,
-            hydrophoneRangeM: 880
+            hydrophoneRangeM: 3450
         },
         STOPP: {
             propulsion: 'ELECTRIC',
@@ -156,7 +156,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.0,
             aiDetectionMult: 0.22,
             hydrophoneArcDeg: 10,
-            hydrophoneRangeM: 1200
+            hydrophoneRangeM: 4700
         },
         KF: {
             propulsion: 'ELECTRIC',
@@ -168,7 +168,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.12,
             aiDetectionMult: 0.28,
             hydrophoneArcDeg: 12,
-            hydrophoneRangeM: 1120
+            hydrophoneRangeM: 4350
         },
         HF: {
             propulsion: 'ELECTRIC',
@@ -180,7 +180,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.55,
             aiDetectionMult: 0.95,
             hydrophoneArcDeg: 36,
-            hydrophoneRangeM: 680
+            hydrophoneRangeM: 2650
         },
         AK: {
             propulsion: 'ELECTRIC',
@@ -192,7 +192,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.9,
             aiDetectionMult: 1.25,
             hydrophoneArcDeg: 58,
-            hydrophoneRangeM: 440
+            hydrophoneRangeM: 1700
         }
     },
 
@@ -207,7 +207,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.22,
             aiDetectionMult: 0,
             hydrophoneArcDeg: 24,
-            hydrophoneRangeM: 860
+            hydrophoneRangeM: 3350
         },
         STOPP: {
             propulsion: 'ELECTRIC',
@@ -219,7 +219,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.0,
             aiDetectionMult: 0,
             hydrophoneArcDeg: 9,
-            hydrophoneRangeM: 1280
+            hydrophoneRangeM: 5000
         },
         KF: {
             propulsion: 'ELECTRIC',
@@ -231,7 +231,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.08,
             aiDetectionMult: 0,
             hydrophoneArcDeg: 12,
-            hydrophoneRangeM: 1160
+            hydrophoneRangeM: 4500
         },
         HF: {
             propulsion: 'ELECTRIC',
@@ -243,7 +243,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 0.72,
             aiDetectionMult: 0,
             hydrophoneArcDeg: 38,
-            hydrophoneRangeM: 660
+            hydrophoneRangeM: 2600
         },
         AK: {
             propulsion: 'ELECTRIC',
@@ -255,7 +255,7 @@ export const PROPULSION_MATRIX: Record<DepthState, Record<ThrottleStage, StageDe
             cavitationBubbles: 1.0,
             aiDetectionMult: 0,
             hydrophoneArcDeg: 60,
-            hydrophoneRangeM: 420
+            hydrophoneRangeM: 1650
         }
     }
 };

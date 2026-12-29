@@ -60,7 +60,7 @@ const POOL_SPECS: Record<
     { geometry: string; color: number; unlit: boolean; mode: FxMode; size: number; maxDrawDist: number }
 > = {
     foam: { geometry: 'fx-disc', color: 0xe6f8ff, unlit: true, mode: 'surface', size: 180, maxDrawDist: 780 },
-    smoke: { geometry: 'fx-puff', color: 0x2c3237, unlit: false, mode: 'free', size: 130, maxDrawDist: 4300 },
+    smoke: { geometry: 'fx-puff', color: 0x2c3237, unlit: false, mode: 'free', size: 130, maxDrawDist: 1650 },
     fire: { geometry: 'fx-puff', color: 0xffa040, unlit: true, mode: 'free', size: 88, maxDrawDist: 1350 },
     spray: { geometry: 'fx-puff', color: 0xeaf6ff, unlit: true, mode: 'free', size: 156, maxDrawDist: 1450 },
     debris: { geometry: 'fx-box', color: 0x3a3f44, unlit: false, mode: 'debris', size: 42, maxDrawDist: 1150 },
@@ -90,6 +90,8 @@ export interface IEffects {
 export class Effects3D implements IEffects {
     private readonly world: ArcadeWorld3D;
     private readonly pools = new Map<FxKind, FxPool>();
+    private readonly poolList: FxPool[] = [];
+    private readonly poolIsFire: boolean[] = [];
 
     constructor(world: ArcadeWorld3D) {
         this.world = world;
@@ -141,7 +143,15 @@ export class Effects3D implements IEffects {
                     wobble: 0
                 });
             }
-            this.pools.set(kind, { mode: spec.mode, defaultColor: spec.color, particles, cursor: 0 });
+            const pool: FxPool = {
+                mode: spec.mode,
+                defaultColor: spec.color,
+                particles,
+                cursor: 0
+            };
+            this.pools.set(kind, pool);
+            this.poolList.push(pool);
+            this.poolIsFire.push(kind === 'fire');
         });
     }
 
@@ -194,8 +204,9 @@ export class Effects3D implements IEffects {
         const camZ = this.world.cameraEye.z;
         const waveSampleDistSq = 460 * 460;
 
-        for (const [kind, pool] of this.pools) {
-            const isFire = kind === 'fire';
+        for (let pIdx = 0; pIdx < this.poolList.length; pIdx++) {
+            const pool = this.poolList[pIdx];
+            const isFire = this.poolIsFire[pIdx];
             for (let i = 0; i < pool.particles.length; i++) {
                 const p = pool.particles[i];
                 if (!p.active) continue;
