@@ -56,6 +56,7 @@ export const EVT_FF_WARNING = 4;
 export const EVT_RENEGADE_ON = 5;
 export const EVT_HUNT_ON = 7;
 export const EVT_SUB_DAMAGE = 8;
+export const EVT_PLAYER_RESPAWN = 9;
 export const DMG_WEAPON_CORVETTE_SHELL = 3;
 export const DMG_WEAPON_CATALINA_BOMB = 4;
 export const DMG_WEAPON_CATALINA_STRAFE = 5;
@@ -87,9 +88,12 @@ export const CORVETTE_PURSUIT_TURN_RATE_RAD = 0.68;
 export const CORVETTE_SALVO_COOLDOWN_MIN_SEC = 3.6;
 export const CORVETTE_SALVO_COOLDOWN_MAX_SEC = 4.6;
 export const CORVETTE_SHELL_HORIZ_SPEED = 106;
+export const CORVETTE_LEAD_FACTOR = 0.65;
 export const TORPEDO_DAMAGE = 3;
 export const SHELL_88_DAMAGE = 1;
 export const CATALINA_HITS_TO_SHOOT_DOWN = 12;
+export const CATALINA_HITS_TO_SUPPRESS = 4;
+export const CATALINA_ATTACK_ALTITUDE_Y = 24.6;
 export const CATALINA_STRAFE_START_DIST_M = 340;
 export const CATALINA_STRAFE_END_DIST_M = 75;
 export const CATALINA_STRAFE_COOLDOWN_SEC = 0.65;
@@ -111,14 +115,13 @@ export const FF_GUN88_FLOOD_PCT = 22;
 export const FF_GUN88_CREW_CASUALTY_CHANCE = 0.42;
 export const FF_FLAK20_FLOOD_PCT = 2;
 export const FF_FLAK20_CREW_CASUALTY_CHANCE = 0.55;
-export const CATALINA_UNLOCK_MERCHANTS_SUNK = 3;
-export const CATALINA_UNLOCK_CORVETTES_SPAWNED = 2;
+export const CATALINA_UNLOCK_CORVETTES_SUNK = 2;
 export const CATALINA_INITIAL_SPAWN_DELAY_SEC = 30;
 export const CATALINA_RESPAWN_MIN_SEC = 300;
 export const CATALINA_RESPAWN_MAX_SEC = 540;
 // Spawn inicial unificado (SP, Player Host e Host Dedicado) e regras de progressão
 export const MIN_ENCOUNTER_SPAWN_DIST_M = 1350;
-export const INITIAL_ENCOUNTER_DIST_M = 1450;
+export const INITIAL_ENCOUNTER_DIST_M = 1360;
 export const INITIAL_ENCOUNTER_BEARING_MIN_RAD = -Math.PI * 0.68;
 export const INITIAL_ENCOUNTER_BEARING_MAX_RAD = -Math.PI * 0.32;
 export const CONVOY_COURSE_HEADING_RAD = Math.PI * 0.5;
@@ -126,6 +129,15 @@ export const CONVOY_EAST_EXIT_X = 3850;
 export const INITIAL_ENCOUNTER_COURSE_HEADING_RAD = CONVOY_COURSE_HEADING_RAD;
 export const INITIAL_ENCOUNTER_COURSE_JITTER_RAD = 0.08;
 export const INITIAL_ENCOUNTER_LONG_SPACING_M = 130;
+export const CONVOY_LONG_SPACING_M = 293.26;
+export const CONVOY_LAT_SPACING_M = 113.42;
+export const OPENING_CONVOY_DELAY_SEC = 1.0;
+export const PHASE_0_FALLBACK_SEC = 180;
+export const RELIEF_WINDOW_MIN_SEC = 25;
+export const RELIEF_WINDOW_MAX_SEC = 50;
+export const HYDROPHONE_MAX_RANGE_M = 5000;
+export const DIESEL_CAPACITY_LITERS = 342000;
+export const DIESEL_CAPACITY_MULT = 3;
 export const INITIAL_ENCOUNTER_SPEED_MIN_MPS = 6.2;
 export const INITIAL_ENCOUNTER_SPEED_MAX_MPS = 7.8;
 export const INITIAL_ENCOUNTER_SHIP_COUNT = 2;
@@ -134,16 +146,13 @@ export const FIRST_CORVETTE_DELAY_SEC = 45;
 // Alcances de sensores (Eixo 1)
 export const LOOKOUT_360_RANGE_M = 850;
 export const LOOKOUT_CORVETTE_RANGE_M = 750;
-export const PERISCOPE_OPTICAL_RANGE_M = 850;
 export const CATALINA_LOOKOUT_ALERT_M = 850;
 export const CATALINA_PERISCOPE_ALERT_M = 350;
 // Ciclo de vida e patrulha de cargueiros/corvetas (Eixo 2)
 export const FREIGHTER_SINK_DURATION_SEC = 11.5;
-export const CORVETTE_SINK_DURATION_SEC = 10.0;
+export const CORVETTE_SINK_DURATION_SEC = 8.5;
 export const FREIGHTER_DAMAGED_SPEED_MULT = 0.55;
 export const CORVETTE_DAMAGED_SPEED_MULT = 0.65;
-export const FREIGHTER_RESPAWN_COOLDOWN_SEC = 12.0;
-export const CORVETTE_RESPAWN_COOLDOWN_SEC = 20.0;
 export const AI_PATROL_COAST_MARGIN_M = 262;
 // Validação de acertos e raios de notificação de impacto da IA (Eixos 3 e 4)
 export const AI_HIT_VALIDATE_SHIP_RADIUS_M = 120;
@@ -152,10 +161,17 @@ export const AI_IMPACT_NOTIFY_CORVETTE_M = 42;
 export const AI_IMPACT_NOTIFY_BOMB_M = 42;
 export const AI_IMPACT_NOTIFY_STRAFE_M = 28;
 // Combate da IA e escalada (Eixo 4)
-export const CORVETTE_SALVO_COOLDOWN_SEC = 4.1;
-export const CORVETTE_SALVO_SCATTER_M = 9.5;
-export const CATALINA_BOMB_COOLDOWN_SEC = 9.0;
 export const MAX_ESCALATION_TIER = 3;
+export const CORVETTE_RELOAD_MULTS = [1.0, 0.92, 0.84, 0.74];
+export const CORVETTE_CHASE_RANGES_M = [550, 610, 680, 750];
+export function getCorvetteReloadMult(tier) {
+    const idx = Math.max(0, Math.min(MAX_ESCALATION_TIER, tier | 0));
+    return CORVETTE_RELOAD_MULTS[idx];
+}
+export function getCorvetteChaseRangeM(tier) {
+    const idx = Math.max(0, Math.min(MAX_ESCALATION_TIER, tier | 0));
+    return CORVETTE_CHASE_RANGES_M[idx];
+}
 export function computeCorvetteHitChance(distM) {
     if (distM <= CORVETTE_ACCURACY_CLOSE_RANGE_M)
         return CORVETTE_ACCURACY_CLOSE_HIT_CHANCE;
@@ -170,9 +186,6 @@ export function computeEscalationTier(convoysSunk) {
     return Math.min(MAX_ESCALATION_TIER, Math.max(0, convoysSunk | 0));
 }
 export const CORVETTE_MAX_SPEED_MPS = 6.72 * 1.15;
-export function getMaxCatalinasForTier(tier) {
-    return tier <= 0 ? 1 : tier < 3 ? 2 : 3;
-}
 export function computeExponentialSpawnInterval(baseSec, minSec, decay, stage) {
     return Math.max(minSec, baseSec * Math.pow(decay, Math.max(0, stage)));
 }

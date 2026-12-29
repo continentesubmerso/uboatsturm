@@ -217,6 +217,10 @@ export class Catalina3D {
     private damageSmokeSide = -1;
     private damageSpeedMult = 1.0;
     private crashTurnDirection = 1;
+    private crashSpeed = 0;
+    private crashVy = 0;
+    private crashPitchRad = 0;
+    private crashPropSpeed = 38;
     private readonly crashSmokePosition = { x: 0, y: 0, z: 0 };
     private readonly damageSmokePosition = { x: 0, y: 0, z: 0 };
     private readonly crashSmokeSpawn = {
@@ -389,7 +393,7 @@ export class Catalina3D {
             Catalina3D.SCALE_Y,
             Catalina3D.SCALE_Z
         );
-        this.planeRoot.maxDrawDist = 2500;
+        this.planeRoot.maxDrawDist = 1750;
         this.planeRoot.cullRadius = Math.ceil(
             18 *
                 (Math.max(Catalina3D.SCALE_X, Catalina3D.SCALE_Y, Catalina3D.SCALE_Z) /
@@ -474,10 +478,32 @@ export class Catalina3D {
 
     public triggerReplicaCrash(): void {
         if (this.phase === 'inactive' || this.phase === 'crashing') return;
+        const repSpd = Math.hypot(this.replicaVx, this.replicaVz);
+        this.crashSpeed =
+            repSpd > 10
+                ? clamp(repSpd, 24, Catalina3D.CRUISE_SPEED * 1.1)
+                : Catalina3D.CRUISE_SPEED * 0.9;
+        this.crashVy = -1.2;
+        this.crashPitchRad = this.bankNode.rotationX;
+        this.crashPropSpeed = 38;
+        this.crashTurnDirection =
+            this.bankNode.rotationZ !== 0
+                ? this.bankNode.rotationZ > 0
+                    ? -1
+                    : 1
+                : Math.sin(this.headingRad) >= 0
+                  ? 1
+                  : -1;
         this.phase = 'crashing';
+        this.phaseTimer = 0;
+        this.crashSmokeTimer = 0;
+        this.crashFireTimer = 0;
         this.alarmTriggered = false;
         this.replicaVx = 0;
         this.replicaVz = 0;
+        if (!this.hiddenByDeepFog) {
+            this.emitCrashStartBurst();
+        }
     }
 
     public applyReplicaState(
@@ -487,8 +513,8 @@ export class Catalina3D {
         z: number,
         headingRad: number
     ): void {
+        if (this.phase === 'crashing') return;
         if (!active) {
-            if (this.phase === 'crashing') return;
             this.phase = 'inactive';
             this.alarmTriggered = false;
             this.replicaHasTarget = false;
@@ -499,16 +525,14 @@ export class Catalina3D {
             return;
         }
         const jumpDist = Math.hypot(x - this.x, z - this.z);
-        if (this.phase === 'crashing' && jumpDist <= 120) {
-            return;
-        }
         const shouldSnap =
             this.phase === 'inactive' ||
-            this.phase === 'crashing' ||
             !this.replicaHasTarget ||
             jumpDist > 120;
         if (shouldSnap) {
             this.phase = 'approaching';
+            this.bankNode.rotationX = 0;
+            this.bankNode.rotationZ = 0;
             this.planeRoot.rotationZ = 0;
             this.x = x;
             this.y = y;
@@ -584,6 +608,10 @@ export class Catalina3D {
         return this.phase !== 'inactive';
     }
 
+    public get isCrashing(): boolean {
+        return this.phase === 'crashing';
+    }
+
     public get isAlerted(): boolean {
         return this.phase !== 'inactive' && this.alarmTriggered;
     }
@@ -614,7 +642,11 @@ export class Catalina3D {
 
     /** Interrompe imediatamente a perseguição (ex.: U-Boot entrou na Zona Segura de Lorient). */
     public abortPursuit(repelFromX?: number, repelFromZ?: number): void {
-        if (this.phase === 'inactive' || this.phase === 'departing') {
+        if (
+            this.phase === 'inactive' ||
+            this.phase === 'departing' ||
+            this.phase === 'crashing'
+        ) {
             return;
         }
         this.phase = 'departing';
@@ -699,7 +731,8 @@ export class Catalina3D {
         projectileRadius: number,
         subX: number,
         subZ: number,
-        impactPosition: { x: number; y: number; z: number }
+        impactPosition: { x: number; y: number; z: number },
+        dryRun = false
     ): FlakHitResult | null {
         if (this.phase === 'inactive' || this.phase === 'crashing') return null;
 
@@ -766,6 +799,10 @@ export class Catalina3D {
             this.impactDebrisSpawn.vz = (z1 - z0) * -2.4;
             this.fx.spawn('fire', this.impactFireSpawn);
             this.fx.spawn('debris', this.impactDebrisSpawn);
+        }
+
+        if (dryRun) {
+            return 'hit';
         }
 
         this.totalFlakHits++;
@@ -1052,52 +1089,12 @@ export class Catalina3D {
             }
 
             case 'crashing': {
-                this.phaseTimer += dt;
-                this.headingRad = Phaser.Math.Angle.Wrap(
-                    this.headingRad + this.crashTurnDirection * 1.45 * dt
-                );
-                const fallSpeed = 7.5 + Math.min(7, this.phaseTimer * 2.2);
-                this.x += Math.sin(this.headingRad) * 17 * dt;
-                this.z += -Math.cos(this.headingRad) * 17 * dt;
-                this.y -= fallSpeed * dt;
-                targetBank = this.crashTurnDirection * 0.62;
-
-                if (!this.hiddenByDeepFog) {
-                    this.crashSmokeTimer -= dt;
-                    if (this.crashSmokeTimer <= 0) {
-                        this.crashSmokeTimer = 0.075;
-                        this.setPlaneWorldPoint(-0.2, 0.45, 1.2, this.crashSmokePosition);
-                        this.crashSmokeSpawn.x = this.crashSmokePosition.x;
-                        this.crashSmokeSpawn.y = this.crashSmokePosition.y;
-                        this.crashSmokeSpawn.z = this.crashSmokePosition.z;
-                        this.fx.spawn('smoke', this.crashSmokeSpawn);
-                    }
-                    this.crashFireTimer -= dt;
-                    if (this.crashFireTimer <= 0) {
-                        this.crashFireTimer = 0.11;
-                        this.crashFireSpawn.x = this.crashSmokePosition.x;
-                        this.crashFireSpawn.y = this.crashSmokePosition.y;
-                        this.crashFireSpawn.z = this.crashSmokePosition.z;
-                        this.fx.spawn('fire', this.crashFireSpawn);
-                    }
-                }
-
-                const crashWaterY = this.world.getWaveHeightAt(this.x, this.z);
-                if (this.y <= crashWaterY + 0.65) {
-                    if (!this.hiddenByDeepFog) {
-                        this.fx.surfaceExplosion(this.x, this.z, 1.55);
-                        this.fx.aerialBombPlume(this.x, this.z, 1.35);
-                    }
-                    this.onShotDown?.(this.x, this.z);
-                    this.deactivate();
-                    return;
-                }
-                break;
+                this.stepCrashAnimation(dt, true);
+                return;
             }
         }
 
         if (
-            this.phase !== 'crashing' &&
             1 - this.totalFlakHits / BALANCE_CONFIG.submarine.flak20.hitsToShootDown < 0.30
         ) {
             targetBank += Math.sin(timeSec * 5.8) * 0.16;
@@ -1414,19 +1411,7 @@ export class Catalina3D {
             }
         }
         if (this.phase === 'crashing') {
-            this.y -= 18 * dt;
-            this.planeRoot.rotationZ += 2.2 * dt;
-            this.planeRoot.setPosition(this.x, this.y, this.z);
-            this.planeRoot.visible = !this.hiddenByDeepFog;
-            if (this.y <= 0.5) {
-                if (!this.hiddenByDeepFog) {
-                    this.fx.surfaceExplosion(this.x, this.z, 1.35);
-                }
-                this.phase = 'inactive';
-                this.planeRoot.visible = false;
-                this.surfaceShadowGroup.visible = false;
-                this.planeRoot.rotationZ = 0;
-            }
+            this.stepCrashAnimation(dt, false);
             return;
         }
         if (this.phase !== 'inactive' && this.replicaHasTarget) {
@@ -1540,7 +1525,9 @@ export class Catalina3D {
         this.isSuppressed = false;
         this.hasEvadeTarget = false;
         this.reengageTurnSign = 1;
+        this.bankNode.rotationX = 0;
         this.bankNode.rotationZ = 0;
+        this.planeRoot.rotationZ = 0;
         this.attackRunFlakHits = 0;
         this.totalFlakHits = 0;
         this.damageSmokeTimer = 0;
@@ -1584,9 +1571,8 @@ export class Catalina3D {
         if ((caughtOnSurface || caughtShallowInPeriscope) && distToSub <= 95) {
             this.phase = 'attacking';
             this.damageSmokeTimer = 0;
-        this.damageSparkTimer = 0;
-        this.damageSpeedMult = 1.0;
-        this.phaseTimer = 0;
+            this.damageSparkTimer = 0;
+            this.phaseTimer = 0;
             this.isSuppressed = false;
             this.committedToAttack = true;
             this.bombsToDropCount = Phaser.Math.Between(3, 4);
@@ -1623,6 +1609,9 @@ export class Catalina3D {
         this.damageSmokeTimer = 0;
         this.damageSparkTimer = 0;
         this.damageSpeedMult = 1.0;
+        this.bankNode.rotationX = 0;
+        this.bankNode.rotationZ = 0;
+        this.planeRoot.rotationZ = 0;
         this.planeRoot.visible = false;
         this.surfaceShadowGroup.visible = false;
         this.noseMuzzleFlash.visible = false;
@@ -1699,7 +1688,106 @@ export class Catalina3D {
         }
     }
 
+    private stepCrashAnimation(dt: number, emitShotDownCallback: boolean): void {
+        this.phaseTimer += dt;
+        this.crashSpeed *= Math.exp(-0.3 * dt);
+        this.crashVy = Math.max(-24, this.crashVy - 9.2 * dt);
+        this.headingRad = angleWrap(
+            this.headingRad + this.crashTurnDirection * 0.22 * dt
+        );
+        this.x += Math.sin(this.headingRad) * this.crashSpeed * dt;
+        this.z += -Math.cos(this.headingRad) * this.crashSpeed * dt;
+        this.y += this.crashVy * dt;
+
+        const targetPitch = clamp(
+            Math.atan2(this.crashVy, Math.max(8, this.crashSpeed)),
+            -0.72,
+            -0.08
+        );
+        this.crashPitchRad = linear(
+            this.crashPitchRad,
+            targetPitch,
+            1 - Math.exp(-3.2 * dt)
+        );
+        this.bankNode.rotationX = this.crashPitchRad;
+
+        const targetBank =
+            -this.crashTurnDirection * (0.48 + Math.min(0.42, this.phaseTimer * 0.16));
+        this.bankNode.rotationZ = linear(
+            this.bankNode.rotationZ,
+            targetBank,
+            1 - Math.exp(-2.8 * dt)
+        );
+
+        this.crashPropSpeed = Math.max(6, this.crashPropSpeed * Math.exp(-0.9 * dt));
+        this.leftProp.rotationZ += this.crashPropSpeed * dt;
+        this.rightProp.rotationZ -= this.crashPropSpeed * dt;
+
+        if (!this.hiddenByDeepFog) {
+            this.crashSmokeTimer -= dt;
+            if (this.crashSmokeTimer <= 0) {
+                this.crashSmokeTimer = 0.075;
+                this.setPlaneWorldPoint(-0.2, 0.45, 1.2, this.crashSmokePosition);
+                this.crashSmokeSpawn.x = this.crashSmokePosition.x;
+                this.crashSmokeSpawn.y = this.crashSmokePosition.y;
+                this.crashSmokeSpawn.z = this.crashSmokePosition.z;
+                this.fx.spawn('smoke', this.crashSmokeSpawn);
+            }
+            this.crashFireTimer -= dt;
+            if (this.crashFireTimer <= 0) {
+                this.crashFireTimer = 0.11;
+                this.crashFireSpawn.x = this.crashSmokePosition.x;
+                this.crashFireSpawn.y = this.crashSmokePosition.y;
+                this.crashFireSpawn.z = this.crashSmokePosition.z;
+                this.fx.spawn('fire', this.crashFireSpawn);
+            }
+        }
+
+        this.planeRoot.setPosition(this.x, this.y, this.z);
+        this.planeRoot.rotationY = -this.headingRad;
+        this.planeRoot.rotationZ = 0;
+        this.planeRoot.visible = !this.hiddenByDeepFog;
+        this.surfaceShadowGroup.visible = false;
+
+        const crashWaterY = this.world.getWaveHeightAt(this.x, this.z);
+        if (this.y <= crashWaterY + 0.65 || this.phaseTimer >= 8.0) {
+            if (!this.hiddenByDeepFog) {
+                this.fx.surfaceExplosion(this.x, this.z, 1.55);
+                this.fx.aerialBombPlume(this.x, this.z, 1.35);
+            }
+            if (emitShotDownCallback) {
+                this.onShotDown?.(this.x, this.z);
+            }
+            this.deactivate();
+        }
+    }
+
+    private emitCrashStartBurst(): void {
+        for (let i = 0; i < 4; i++) {
+            this.impactFireSpawn.x = this.x + rnd(-2.0, 2.0);
+            this.impactFireSpawn.y = this.y + rnd(-0.6, 1.4);
+            this.impactFireSpawn.z = this.z + rnd(-2.0, 2.0);
+            this.impactFireSpawn.vx = rnd(-4, 4);
+            this.impactFireSpawn.vy = rnd(1.5, 4.5);
+            this.impactFireSpawn.vz = rnd(-4, 4);
+            this.fx.spawn('fire', this.impactFireSpawn);
+        }
+        for (let i = 0; i < 5; i++) {
+            this.impactDebrisSpawn.x = this.x + rnd(-1.5, 1.5);
+            this.impactDebrisSpawn.y = this.y + rnd(-0.5, 1.0);
+            this.impactDebrisSpawn.z = this.z + rnd(-1.5, 1.5);
+            this.impactDebrisSpawn.vx = rnd(-7, 7);
+            this.impactDebrisSpawn.vy = rnd(2, 6.5);
+            this.impactDebrisSpawn.vz = rnd(-7, 7);
+            this.fx.spawn('debris', this.impactDebrisSpawn);
+        }
+    }
+
     private beginFlakCrash(): void {
+        this.crashSpeed = Catalina3D.CRUISE_SPEED * this.damageSpeedMult;
+        this.crashVy = -1.2;
+        this.crashPitchRad = this.bankNode.rotationX;
+        this.crashPropSpeed = 38;
         this.phase = 'crashing';
         this.damageSmokeTimer = 0;
         this.damageSparkTimer = 0;
@@ -1713,24 +1801,7 @@ export class Catalina3D {
         this.strafeShotsLeftInBurst = 0;
         this.isSuppressed = false;
         if (!this.hiddenByDeepFog) {
-            for (let i = 0; i < 4; i++) {
-                this.impactFireSpawn.x = this.x + rnd(-2.0, 2.0);
-                this.impactFireSpawn.y = this.y + rnd(-0.6, 1.4);
-                this.impactFireSpawn.z = this.z + rnd(-2.0, 2.0);
-                this.impactFireSpawn.vx = rnd(-4, 4);
-                this.impactFireSpawn.vy = rnd(1.5, 4.5);
-                this.impactFireSpawn.vz = rnd(-4, 4);
-                this.fx.spawn('fire', this.impactFireSpawn);
-            }
-            for (let i = 0; i < 5; i++) {
-                this.impactDebrisSpawn.x = this.x + rnd(-1.5, 1.5);
-                this.impactDebrisSpawn.y = this.y + rnd(-0.5, 1.0);
-                this.impactDebrisSpawn.z = this.z + rnd(-1.5, 1.5);
-                this.impactDebrisSpawn.vx = rnd(-7, 7);
-                this.impactDebrisSpawn.vy = rnd(2, 6.5);
-                this.impactDebrisSpawn.vz = rnd(-7, 7);
-                this.fx.spawn('debris', this.impactDebrisSpawn);
-            }
+            this.emitCrashStartBurst();
         }
     }
 

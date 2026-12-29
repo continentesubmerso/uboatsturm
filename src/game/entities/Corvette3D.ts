@@ -14,6 +14,9 @@ import {
     CORVETTE_MAX_HP,
     CORVETTE_MAX_SPEED_MPS,
     CORVETTE_SHELL_HORIZ_SPEED,
+    CORVETTE_SINK_DURATION_SEC,
+    SHELL_88_DAMAGE,
+    TORPEDO_DAMAGE,
     computeCorvetteHitChance
 } from '../net/sharedConstants';
 import { TargetVisibilityState, type DepthState, type ShipState } from '../GameTypes';
@@ -126,6 +129,48 @@ export class Corvette3D {
     private gunRelYawRad = 0;
     private bowGunRecoil = 0;
     private sinkDepth = 0;
+    private sinkElapsed = 0;
+    private sinkPitchRad = 0;
+    private sinkTargetListRad = 0;
+    private sinkTargetPitchRad = 0;
+    private sinkBubbleTimer = 0;
+    private sinkSmokeTimer = 0;
+    private readonly localWorldScratch = { x: 0, y: 0, z: 0 };
+    private readonly sinkBubbleSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vy: 2.2,
+        life: 1.9,
+        s0: 0.2,
+        s1: 0.5,
+        a0: 0.72
+    };
+    private readonly sinkFoamSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vz: 0,
+        life: 2.0,
+        s0: 0.9,
+        s1: 2.6,
+        a0: 0.48
+    };
+    private readonly sinkSmokeSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: -0.35,
+        vy: 2.8,
+        vz: 0.3,
+        gravity: 0.08,
+        life: 2.9,
+        s0: 1.0,
+        s1: 4.2,
+        a0: 0.6,
+        color: 0x1e2226
+    };
     private wakeTimer = 0;
     private smokeTimer = 0;
     private fireSalvoCooldown = 3.2;
@@ -314,8 +359,14 @@ export class Corvette3D {
         this.state = 'sailing';
         this.navMode = 'orbit';
         this.hunterReturnMode = 'orbit';
-        this.speed = 6.72 * 1.15;
+        this.speed = CORVETTE_MAX_SPEED_MPS;
         this.sinkDepth = 0;
+        this.sinkElapsed = 0;
+        this.sinkPitchRad = 0;
+        this.sinkTargetListRad = 0;
+        this.sinkTargetPitchRad = 0;
+        this.sinkBubbleTimer = 0;
+        this.sinkSmokeTimer = 0;
         this.fireSalvoCooldown = 3.5;
         this.gunRelYawRad = 0;
         this.bowGunRecoil = 0;
@@ -357,6 +408,12 @@ export class Corvette3D {
         this.y = 0;
         this.headingRad = this.escortHeadingRad;
         this.sinkDepth = 0;
+        this.sinkElapsed = 0;
+        this.sinkPitchRad = 0;
+        this.sinkTargetListRad = 0;
+        this.sinkTargetPitchRad = 0;
+        this.sinkBubbleTimer = 0;
+        this.sinkSmokeTimer = 0;
         this.fireSalvoCooldown = 3.2;
         this.gunRelYawRad = 0;
         this.bowGunRecoil = 0;
@@ -384,6 +441,12 @@ export class Corvette3D {
         this.y = 0;
         this.headingRad = Math.atan2(targetX - x, -(targetZ - z));
         this.sinkDepth = 0;
+        this.sinkElapsed = 0;
+        this.sinkPitchRad = 0;
+        this.sinkTargetListRad = 0;
+        this.sinkTargetPitchRad = 0;
+        this.sinkBubbleTimer = 0;
+        this.sinkSmokeTimer = 0;
         this.fireSalvoCooldown = 3.2;
         this.gunRelYawRad = 0;
         this.bowGunRecoil = 0;
@@ -412,7 +475,7 @@ export class Corvette3D {
         if (this.navMode === 'escort') {
             this.escortHeadingRad = awayHeading;
             this.headingRad = awayHeading;
-        } else if (this.navMode === 'pursue') {
+        } else if (this.navMode === 'pursue' || this.navMode === 'hunter') {
             this.headingRad = awayHeading;
         } else {
             this.orbitCenterX += normalX * 85;
@@ -436,10 +499,20 @@ export class Corvette3D {
         if (this.state === 'sinking' || this.state === 'sunk') return;
         this.state = 'sinking';
         this.hp = 0;
+        this.speed = clamp(Math.hypot(this.replicaVx, this.replicaVz), 0, CORVETTE_MAX_SPEED_MPS);
+        const sinH = Math.sin(this.headingRad);
+        const cosH = Math.cos(this.headingRad);
+        const localZ = -sinH * (wx - this.x) + cosH * (wz - this.z);
         this.sinkDepth = 0;
+        this.sinkElapsed = 0;
+        this.sinkPitchRad = this.tiltNode.rotationX;
+        this.sinkTargetListRad = this.damageListSign * Phaser.Math.DegToRad(62);
+        this.sinkTargetPitchRad = (localZ < 0 ? -1 : 1) * Phaser.Math.DegToRad(22);
+        this.sinkBubbleTimer = 0;
+        this.sinkSmokeTimer = 0;
         this.replicaVx = 0;
         this.replicaVz = 0;
-        this.rootNode.visible = !this.hiddenByDeepFog;
+        this.rootNode.visible = this.shouldRenderMesh();
         if (!this.hiddenByDeepFog) {
             this.fx.surfaceExplosion(wx, wz, 1.3);
         }
@@ -476,7 +549,12 @@ export class Corvette3D {
         this.hp = hp;
         if (shouldSnap) {
             this.sinkDepth = 0;
+            this.sinkElapsed = 0;
+            this.sinkPitchRad = 0;
+            this.sinkTargetListRad = 0;
+            this.sinkTargetPitchRad = 0;
             this.y = 0;
+            this.tiltNode.rotationX = 0;
             this.tiltNode.rotationZ = 0;
             this.x = x;
             this.z = z;
@@ -547,18 +625,11 @@ export class Corvette3D {
         }
 
         if (this.state === 'sinking') {
-            this.sinkDepth += 3.2 * dt;
-            this.y = -this.sinkDepth;
-            this.tiltNode.rotationZ = Phaser.Math.Linear(
-                this.tiltNode.rotationZ,
-                0.7,
-                1 - Math.exp(-0.7 * dt)
+            const distCam = Math.hypot(
+                this.x - this.world.cameraEye.x,
+                this.z - this.world.cameraEye.z
             );
-            this.syncTransform();
-            if (this.sinkDepth > 32) {
-                this.state = 'sunk';
-                this.rootNode.visible = false;
-            }
+            this.stepSinkingAnimation(dt, distCam);
             return;
         }
 
@@ -807,18 +878,11 @@ export class Corvette3D {
     public updateVisualShells(dt: number): void {
         this.updatePooledShells(dt);
         if (this.state === 'sinking') {
-            this.sinkDepth += 3.2 * dt;
-            this.y = -this.sinkDepth;
-            this.tiltNode.rotationZ = linear(
-                this.tiltNode.rotationZ,
-                0.7,
-                1 - Math.exp(-0.7 * dt)
+            const distCam = Math.hypot(
+                this.x - this.world.cameraEye.x,
+                this.z - this.world.cameraEye.z
             );
-            this.syncTransform();
-            if (this.sinkDepth > 32) {
-                this.state = 'sunk';
-                this.rootNode.visible = false;
-            }
+            this.stepSinkingAnimation(dt, distCam);
             return;
         }
         if (!this.replicaHasTarget || this.state === 'sunk') return;
@@ -903,7 +967,13 @@ export class Corvette3D {
         }
     }
 
-    public testTorpedoHit(wx: number, wy: number, wz: number, torpedoRadius = 1.4): ShipHitResult {
+    public testTorpedoHit(
+        wx: number,
+        wy: number,
+        wz: number,
+        torpedoRadius = 1.4,
+        dryRun = false
+    ): ShipHitResult {
         const miss: ShipHitResult = {
             hit: false,
             sunkNow: false,
@@ -933,10 +1003,21 @@ export class Corvette3D {
             return miss;
         }
 
-        return this.applyHit(wx, wz, 3, 1.3);
+        if (dryRun) {
+            return {
+                hit: true,
+                sunkNow: false,
+                remainingHp: this.hp,
+                maxHp: Corvette3D.MAX_HP,
+                shipName: this.name,
+                tonnage: this.tonnage
+            };
+        }
+
+        return this.applyHit(wx, wz, TORPEDO_DAMAGE, 1.3);
     }
 
-    public testShellHit(wx: number, wz: number, blastRadius = 4.2): ShipHitResult {
+    public testShellHit(wx: number, wz: number, blastRadius = 4.2, dryRun = false): ShipHitResult {
         const miss: ShipHitResult = {
             hit: false,
             sunkNow: false,
@@ -963,7 +1044,18 @@ export class Corvette3D {
             return miss;
         }
 
-        return this.applyHit(wx, wz, 1, 0.65);
+        if (dryRun) {
+            return {
+                hit: true,
+                sunkNow: false,
+                remainingHp: this.hp,
+                maxHp: Corvette3D.MAX_HP,
+                shipName: this.name,
+                tonnage: this.tonnage
+            };
+        }
+
+        return this.applyHit(wx, wz, SHELL_88_DAMAGE, 0.65);
     }
 
     public applyNetDamage(weapon: number, wx: number, wz: number): ShipHitResult {
@@ -977,7 +1069,12 @@ export class Corvette3D {
                 tonnage: this.tonnage
             };
         }
-        return this.applyHit(wx, wz, weapon === 0 ? 3 : 1, weapon === 0 ? 1.3 : 0.65);
+        return this.applyHit(
+            wx,
+            wz,
+            weapon === 0 ? TORPEDO_DAMAGE : SHELL_88_DAMAGE,
+            weapon === 0 ? 1.3 : 0.65
+        );
     }
 
     private applyHit(wx: number, wz: number, dmg: number, blast: number): ShipHitResult {
@@ -989,6 +1086,16 @@ export class Corvette3D {
         if (this.hp <= 0) {
             this.state = 'sinking';
             sunkNow = true;
+            const sinH = Math.sin(this.headingRad);
+            const cosH = Math.cos(this.headingRad);
+            const localZ = -sinH * (wx - this.x) + cosH * (wz - this.z);
+            this.sinkElapsed = 0;
+            this.sinkDepth = 0;
+            this.sinkPitchRad = this.tiltNode.rotationX;
+            this.sinkTargetListRad = this.damageListSign * Phaser.Math.DegToRad(62);
+            this.sinkTargetPitchRad = (localZ < 0 ? -1 : 1) * Phaser.Math.DegToRad(22);
+            this.sinkBubbleTimer = 0;
+            this.sinkSmokeTimer = 0;
             if (!this.hiddenByDeepFog) {
                 const center = this.localToWorld(0, 4.2, 0);
                 for (let i = 0; i < 4; i++) {
@@ -1054,7 +1161,7 @@ export class Corvette3D {
             distToSub <= effectiveChaseRange
         ) {
             this.navMode = 'pursue';
-            this.speed = 6.72 * 1.15;
+            this.speed = CORVETTE_MAX_SPEED_MPS;
             const bearingToSub = Math.atan2(sub.x - this.x, -(sub.z - this.z));
             const desiredHeading =
                 distToSub > cvCfg.pursuitStandoffM
@@ -1118,6 +1225,74 @@ export class Corvette3D {
         const tx = -Math.sin(this.orbitAngle) * this.orbitDir;
         const tz = Math.cos(this.orbitAngle) * this.orbitDir;
         this.headingRad = Math.atan2(tx, -tz);
+    }
+
+    private stepSinkingAnimation(dt: number, distCam: number): void {
+        this.sinkElapsed += dt;
+        const t = clamp(this.sinkElapsed / CORVETTE_SINK_DURATION_SEC, 0, 1);
+        this.speed = linear(this.speed, 0, 1 - Math.exp(-1.1 * dt));
+        if (this.speed > 0.01) {
+            this.x += Math.sin(this.headingRad) * this.speed * dt;
+            this.z += -Math.cos(this.headingRad) * this.speed * dt;
+        }
+
+        this.sinkDepth += (0.85 + 2.25 * t) * dt;
+        this.y = -this.sinkDepth;
+        this.tiltNode.rotationZ = linear(
+            this.tiltNode.rotationZ,
+            this.sinkTargetListRad,
+            1 - Math.exp(-0.95 * dt)
+        );
+        this.sinkPitchRad = linear(
+            this.sinkPitchRad,
+            this.sinkTargetPitchRad,
+            1 - Math.exp(-0.75 * dt)
+        );
+        this.tiltNode.rotationX = this.sinkPitchRad;
+
+        if (!this.hiddenByDeepFog && distCam <= 2400) {
+            this.sinkBubbleTimer += dt;
+            if (this.sinkBubbleTimer >= 0.08) {
+                this.sinkBubbleTimer = 0;
+                const p = this.localToWorld(rnd(-3.5, 3.5), rnd(-1, 2), rnd(-24, 24));
+                if (p.y < 0.2) {
+                    this.sinkBubbleSpawn.x = p.x;
+                    this.sinkBubbleSpawn.y = p.y;
+                    this.sinkBubbleSpawn.z = p.z;
+                    this.sinkBubbleSpawn.vy = rnd(1.5, 3.0);
+                    this.sinkBubbleSpawn.life = rnd(1.4, 2.3);
+                    this.fx.spawn('bubble', this.sinkBubbleSpawn);
+                }
+                if (this.sinkDepth < 8) {
+                    this.sinkFoamSpawn.x = p.x;
+                    this.sinkFoamSpawn.z = p.z;
+                    this.sinkFoamSpawn.vx = rnd(-0.9, 0.9);
+                    this.sinkFoamSpawn.vz = rnd(-0.9, 0.9);
+                    this.fx.spawn('foam', this.sinkFoamSpawn);
+                }
+            }
+            if (this.sinkDepth < 6) {
+                this.sinkSmokeTimer += dt;
+                if (this.sinkSmokeTimer >= 0.16) {
+                    this.sinkSmokeTimer = 0;
+                    const s = this.localToWorld(rnd(-1.5, 1.5), 7.5, rnd(-4, 4));
+                    if (s.y > 0) {
+                        this.sinkSmokeSpawn.x = s.x;
+                        this.sinkSmokeSpawn.y = s.y;
+                        this.sinkSmokeSpawn.z = s.z;
+                        this.fx.spawn('smoke', this.sinkSmokeSpawn);
+                    }
+                }
+            }
+        }
+
+        this.syncTransform();
+        this.rootNode.visible = this.shouldRenderMesh();
+
+        if (this.sinkElapsed >= CORVETTE_SINK_DURATION_SEC) {
+            this.state = 'sunk';
+            this.rootNode.visible = false;
+        }
     }
 
     private syncTransform(): void {
@@ -1447,10 +1622,9 @@ export class Corvette3D {
         const sz = lz * Corvette3D.SCALE_Z;
         const sinH = Math.sin(this.headingRad);
         const cosH = Math.cos(this.headingRad);
-        return {
-            x: this.x + cosH * sx - sinH * sz,
-            y: this.y + sy,
-            z: this.z + sinH * sx + cosH * sz
-        };
+        this.localWorldScratch.x = this.x + cosH * sx - sinH * sz;
+        this.localWorldScratch.y = this.y + sy;
+        this.localWorldScratch.z = this.z + sinH * sx + cosH * sz;
+        return this.localWorldScratch;
     }
 }

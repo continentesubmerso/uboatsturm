@@ -171,8 +171,8 @@ export class ThrottleLever extends Phaser.GameObjects.Container {
 
         const h = this.panelHeight;
         const hw = ThrottleLever.PANEL_W / 2;
-        g.fillStyle(0x071018, 0.58);
-        g.lineStyle(1, 0x3b5060, 0.52);
+        g.fillStyle(0x071018, 0.42);
+        g.lineStyle(0.85, 0x4b687c, 0.38);
         g.fillRoundedRect(-hw, -h / 2, ThrottleLever.PANEL_W, h, 7);
         g.strokeRoundedRect(-hw, -h / 2, ThrottleLever.PANEL_W, h, 7);
 

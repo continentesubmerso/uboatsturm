@@ -61,7 +61,7 @@ interface HudSceneData {
  */
 export class HudScene extends Phaser.Scene {
     private static readonly STATION_BUTTON_GAP = 8;
-    private static readonly RIGHT_COLUMN_BOTTOM_CLEARANCE = 42;
+    private static readonly RIGHT_COLUMN_BOTTOM_CLEARANCE = 36;
 
     private submarine?: SubmarineControllable;
     private combat?: CombatStatusProvider;
@@ -83,6 +83,7 @@ export class HudScene extends Phaser.Scene {
     private logbookButtonBg!: Phaser.GameObjects.Graphics;
     private logbookButtonIcon!: Phaser.GameObjects.Graphics;
     private logbookButtonHit!: Phaser.GameObjects.Rectangle;
+    private logbookButtonHovered = false;
     private logbookOpen = false;
     private gameOverShown = false;
     private restarting = false;
@@ -171,6 +172,16 @@ export class HudScene extends Phaser.Scene {
         this.periscopeBlend = 0;
         this.deepVignetteBlend = 0;
         this.uiPulseTime = 0;
+        this.logbookOpen = false;
+        this.gameOverShown = false;
+        this.restarting = false;
+        this.helpOpen = false;
+        this.menuOpen = false;
+        this.flakSpaceHeld = false;
+        this.flakTouchHeld = false;
+        this.lastAlarmPhase = '';
+        this.lastETapTimeMs = -1000;
+        this.lastGunnerMode = 'GUNNER_88';
 
         this.depthOverlayGraphic = this.add.graphics().setDepth(-5);
         this.tacticalWorldGraphic = this.add.graphics().setDepth(-2);
@@ -203,13 +214,13 @@ export class HudScene extends Phaser.Scene {
         }
 
         // Bússola central; status e histórico de mensagens ocupam o canto superior esquerdo.
-        this.compassBar = new CompassBar(this, width / 2, 24);
+        this.compassBar = new CompassBar(this, width / 2, 28);
         this.statusPanels = new StatusPanels(this, width);
         this.crewDialogueRouter = new CrewDialogueRouter(this.statusPanels);
         this.remoteCallsignLabels = new RemoteCallsignLabels(this);
 
         // Apenas o alarme permanece centralizado.
-        this.createCatalinaAlarmPill(width / 2, 66);
+        this.createCatalinaAlarmPill(width / 2, 74);
 
         // Controles inferiores minimalistas
         this.throttleLever = new ThrottleLever(this, 45, height - 76, (stage) => {
@@ -243,8 +254,8 @@ export class HudScene extends Phaser.Scene {
             this.notifyCameraDirectorInput();
         });
 
-        this.fullscreenButton = new FullscreenButton(this, width - 67, 70);
-        this.muteButton = new MuteButton(this, width - 27, 70);
+        this.fullscreenButton = new FullscreenButton(this, width - 67, 72);
+        this.muteButton = new MuteButton(this, width - 27, 72);
         this.versionBadge = new VersionBadge(this);
 
         // Splash screen inicial (Singleplayer / Multiplayer / Controles) + mapa de teclas (H)
@@ -329,37 +340,38 @@ export class HudScene extends Phaser.Scene {
         this.helpButton = new HelpButton(
             this,
             width - (this.fullscreenButton.visible ? 107 : 67),
-            70,
+            72,
             this.helpOpen,
             () => this.toggleHelp()
         );
         const logX = width - (this.fullscreenButton.visible ? 147 : 107);
-        this.logbookButtonBg = this.add.graphics().setPosition(logX, 70).setDepth(1901);
-        this.logbookButtonBg.fillStyle(0x071018, 0.66);
-        this.logbookButtonBg.lineStyle(1, 0x3b5060, 0.55);
-        this.logbookButtonBg.fillRoundedRect(-17, -11, 34, 22, 5);
-        this.logbookButtonBg.strokeRoundedRect(-17, -11, 34, 22, 5);
-
-        this.logbookButtonIcon = this.add.graphics().setPosition(logX, 70).setDepth(1902);
-        this.logbookButtonIcon.lineStyle(1.4, 0x7fe4ff, 0.95);
-        this.logbookButtonIcon.strokeRect(-6, -5.5, 12, 11);
-        this.logbookButtonIcon.lineBetween(0, -5.5, 0, 5.5);
-        this.logbookButtonIcon.lineBetween(-4, -2.5, -1.5, -2.5);
-        this.logbookButtonIcon.lineBetween(-4, 0.5, -1.5, 0.5);
-        this.logbookButtonIcon.lineBetween(1.5, -2.5, 4, -2.5);
-        this.logbookButtonIcon.lineBetween(1.5, 0.5, 4, 0.5);
+        this.logbookButtonBg = this.add.graphics().setPosition(logX, 72).setDepth(1901);
+        this.logbookButtonIcon = this.add.graphics().setPosition(logX, 72).setDepth(1902);
+        this.logbookButtonHovered = false;
+        this.redrawLogbookButton();
 
         this.logbookButtonHit = this.add
-            .rectangle(logX, 70, 34, 22, 0xffffff, 0)
+            .rectangle(logX, 72, 34, 22, 0xffffff, 0)
             .setDepth(1903)
             .setInteractive({ useHandCursor: true });
+        this.logbookButtonHit.on(Phaser.Input.Events.GAMEOBJECT_POINTER_OVER, () => {
+            this.logbookButtonHovered = true;
+            this.redrawLogbookButton();
+        });
+        this.logbookButtonHit.on(Phaser.Input.Events.GAMEOBJECT_POINTER_OUT, () => {
+            this.logbookButtonHovered = false;
+            this.redrawLogbookButton();
+        });
         this.logbookButtonHit.on(Phaser.Input.Events.GAMEOBJECT_POINTER_UP, () => {
             this.toggleLogbook();
         });
         this.logbookOverlay = new LogbookOverlay(this, () => {
             this.closeLogbook();
         });
-        const onKeydownL = () => this.toggleLogbook();
+        const onKeydownL = (ev: KeyboardEvent) => {
+            if (ev.repeat) return;
+            this.toggleLogbook();
+        };
         this.input.keyboard?.on('keydown-L', onKeydownL);
         this.gunnerOverlay = new GunnerOverlay(this, {
             onEnter: () => this.requestGunnerCameraMode('GUNNER_88'),
@@ -488,7 +500,7 @@ export class HudScene extends Phaser.Scene {
         const gunnerActive =
             cameraMode !== 'ORBIT_3P' ||
             (combatStatus?.gunnerBlend ?? 0) > 0.001;
-        if (!this.helpOpen) {
+        if (!this.helpOpen && !this.menuOpen && !this.gameOverShown && !this.logbookOpen) {
             if (gunnerActive) {
                 if (gunnerControlMode !== 'GUNNER_20') {
                     this.flakSpaceHeld = false;
@@ -645,16 +657,17 @@ export class HudScene extends Phaser.Scene {
     }
 
     private layoutHud(width: number, height: number): void {
-        this.compassBar.setPosition(width / 2, 24);
+        this.compassBar.setPosition(width / 2, 28);
         this.statusPanels.layout(width);
-        this.alarmContainer.setPosition(width / 2, 66);
+        this.alarmContainer.setPosition(width / 2, 74);
 
         this.throttleLever.setPosition(45, height - 76);
         this.depthLever.setPosition(120, height - 76);
         const rightColumnWidth = RudderLever.PANEL_W;
         const rightColumnCenterX = width - 12 - rightColumnWidth * 0.5;
         const stationGap = HudScene.STATION_BUTTON_GAP;
-        const verticalGap = Math.max(6, Math.min(8, height * 0.02));
+        const rudderTorpedoGap = Math.max(14, Math.min(20, height * 0.04));
+        const stationVerticalGap = Math.max(8, Math.min(10, height * 0.022));
         const stationButtonWidth = (rightColumnWidth - stationGap) * 0.5;
         const stationButtonHeight = Phaser.Math.Clamp(height * 0.12, 42, 48);
         const torpedoButtonHeight = Phaser.Math.Clamp(height * 0.14, 48, 54);
@@ -665,23 +678,23 @@ export class HudScene extends Phaser.Scene {
         const torpedoY =
             rudderY -
             RudderLever.PANEL_H * 0.5 -
-            verticalGap -
+            rudderTorpedoGap -
             torpedoButtonHeight * 0.5;
         const stationY =
             torpedoY -
             torpedoButtonHeight * 0.5 -
-            verticalGap -
+            stationVerticalGap -
             stationButtonHeight * 0.5;
         this.fireButton.setPanelDimensions(rightColumnWidth, torpedoButtonHeight);
         this.fireButton.setPosition(rightColumnCenterX, torpedoY);
         this.rudderLever.setPosition(rightColumnCenterX, rudderY);
-        this.fullscreenButton.setPosition(width - 67, 70);
-        this.muteButton.setPosition(width - 27, 70);
-        this.helpButton.setPosition(width - (this.fullscreenButton.visible ? 107 : 67), 70);
+        this.fullscreenButton.setPosition(width - 67, 72);
+        this.muteButton.setPosition(width - 27, 72);
+        this.helpButton.setPosition(width - (this.fullscreenButton.visible ? 107 : 67), 72);
         const logX = width - (this.fullscreenButton.visible ? 147 : 107);
-        this.logbookButtonBg.setPosition(logX, 70);
-        this.logbookButtonIcon.setPosition(logX, 70);
-        this.logbookButtonHit.setPosition(logX, 70);
+        this.logbookButtonBg.setPosition(logX, 72);
+        this.logbookButtonIcon.setPosition(logX, 72);
+        this.logbookButtonHit.setPosition(logX, 72);
         this.logbookOverlay.layout(width, height);
         this.gameOverOverlay.layout(width, height);
         this.gunnerOverlay.layout(
@@ -1038,11 +1051,31 @@ export class HudScene extends Phaser.Scene {
         const barW = 164;
         const barH = 3.5;
         const x0 = screenW * 0.5 - barW * 0.5;
-        const y0 = 55;
+        const y0 = 72;
         g.fillStyle(0x07141c, 0.85);
         g.fillRoundedRect(x0 - 1, y0 - 1, barW + 2, barH + 2, 2);
         g.fillStyle(0x6dff9e, 0.95);
         g.fillRoundedRect(x0, y0, barW * Phaser.Math.Clamp(progress, 0, 1), barH, 1.5);
+    }
+
+    private redrawLogbookButton(): void {
+        const active = this.logbookButtonHovered || this.logbookOpen;
+        const bg = this.logbookButtonBg;
+        bg.clear();
+        bg.fillStyle(active ? 0x102230 : 0x071018, active ? 0.62 : 0.38);
+        bg.lineStyle(0.85, active ? 0x62b6d9 : 0x4b687c, active ? 0.72 : 0.34);
+        bg.fillRoundedRect(-17, -11, 34, 22, 5);
+        bg.strokeRoundedRect(-17, -11, 34, 22, 5);
+
+        const ic = this.logbookButtonIcon;
+        ic.clear();
+        ic.lineStyle(1.4, 0x7fe4ff, active ? 0.95 : 0.78);
+        ic.strokeRect(-6, -5.5, 12, 11);
+        ic.lineBetween(0, -5.5, 0, 5.5);
+        ic.lineBetween(-4, -2.5, -1.5, -2.5);
+        ic.lineBetween(-4, 0.5, -1.5, 0.5);
+        ic.lineBetween(1.5, -2.5, 4, -2.5);
+        ic.lineBetween(1.5, 0.5, 4, 0.5);
     }
 
 
@@ -1104,25 +1137,39 @@ export class HudScene extends Phaser.Scene {
         const cs = this.combat?.getCombatStatus();
         if (!cs) return;
         this.logbookOpen = true;
+        this.redrawLogbookButton();
         this.logbookOverlay.show(cs.score, cs.logEntries);
+        if (session.mode !== 'MULTI') {
+            this.scene.pause('Game');
+            proceduralAudio.setGameplayPaused(true);
+        }
         this.game.events.emit(HELP_PAUSE_EVENT, true);
     }
 
     private closeLogbook(): void {
         if (!this.logbookOpen) return;
         this.logbookOpen = false;
+        this.redrawLogbookButton();
         this.logbookOverlay.hide();
         if (!this.helpOpen && !this.gameOverShown) {
+            if (session.mode !== 'MULTI') {
+                proceduralAudio.setGameplayPaused(false);
+                this.scene.resume('Game');
+            }
             this.game.events.emit(HELP_PAUSE_EVENT, false);
         }
     }
 
     private toggleHelp(): void {
+        if (this.gameOverShown) return;
         if (this.helpOpen) {
             this.closeHelp();
             return;
         }
         this.helpOpen = true;
+        if (this.menuOpen) {
+            this.mainMenuOverlay.setVisible(false);
+        }
         this.helpOverlay.setVisible(true);
         this.helpButton.setOpen(true);
         if (session.mode !== 'MULTI') {

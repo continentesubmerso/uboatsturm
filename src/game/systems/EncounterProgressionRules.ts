@@ -1,9 +1,13 @@
 import { ATLANTIC_GEO } from '../entities/AtlanticGeography.js';
 import {
+    CATALINA_UNLOCK_CORVETTES_SUNK,
     CONVOY_COURSE_HEADING_RAD,
     CONVOY_EAST_EXIT_X,
     INITIAL_ENCOUNTER_COURSE_JITTER_RAD,
+    INITIAL_ENCOUNTER_DIST_M,
     MIN_ENCOUNTER_SPAWN_DIST_M,
+    RELIEF_WINDOW_MAX_SEC,
+    RELIEF_WINDOW_MIN_SEC,
     computeConvoySizeForStage,
     computeEscortsForStage,
     computeExponentialSpawnInterval,
@@ -16,7 +20,13 @@ import {
     type TheaterConfig
 } from '../world/TheaterConfig.js';
 
-export type ProgressionPhase = 'OPENING' | 'FIRST_CORVETTE' | 'ESCALATING';
+export type ProgressionPhase =
+    | 'PHASE_0_OPENING'
+    | 'PHASE_1_ESCORT'
+    | 'PHASE_2_AERONAVAL'
+    | 'PHASE_3_CLIMAX';
+
+export type EncounterCycleState = 'PEAK' | 'RELIEF';
 
 /** Visão leve e Zero-GC de uma âncora de jogador (0=SURFACE, 1=PERISCOPE, 2=DEEP). */
 export interface AnchorLike {
@@ -297,4 +307,139 @@ export function computeProgressionMetrics(
     out.maxCorvettes = computeMaxCorvettesForStage(stage);
     out.maxCatalinas = computeMaxCatalinasForStage(stage);
     return out;
+}
+
+export function sampleReliefWindowSec(): number {
+    return (
+        RELIEF_WINDOW_MIN_SEC +
+        Math.random() * (RELIEF_WINDOW_MAX_SEC - RELIEF_WINDOW_MIN_SEC)
+    );
+}
+
+export function computeEncounterPhase(
+    convoysSunk: number,
+    corvettesSunk: number,
+    phase0Completed: boolean
+): ProgressionPhase {
+    if (!phase0Completed) return 'PHASE_0_OPENING';
+    if (corvettesSunk < CATALINA_UNLOCK_CORVETTES_SUNK) return 'PHASE_1_ESCORT';
+    if (convoysSunk + Math.floor(corvettesSunk * 0.5) < 4) return 'PHASE_2_AERONAVAL';
+    return 'PHASE_3_CLIMAX';
+}
+
+export function computePhaseSpawnProfile(
+    phase: ProgressionPhase,
+    stage: number,
+    out: ProgressionMetricsOut
+): ProgressionMetricsOut {
+    if (phase === 'PHASE_0_OPENING') {
+        out.convoyIntervalSec = 25;
+        out.corvetteIntervalSec = 65;
+        out.convoySize = 2;
+        out.escortCount = 0;
+        out.maxCorvettes = 0;
+        out.maxCatalinas = 0;
+        return out;
+    }
+    if (phase === 'PHASE_1_ESCORT') {
+        out.convoyIntervalSec = 28;
+        out.corvetteIntervalSec = 55;
+        out.convoySize = Math.min(3, 2 + (stage % 2));
+        out.escortCount = 1;
+        out.maxCorvettes = 2;
+        out.maxCatalinas = 0;
+        return out;
+    }
+    if (phase === 'PHASE_2_AERONAVAL') {
+        out.convoyIntervalSec = 30;
+        out.corvetteIntervalSec = 45;
+        out.convoySize = Math.min(4, 3 + (stage >= 3 ? 1 : 0));
+        out.escortCount = Math.min(2, 1 + (stage >= 3 ? 1 : 0));
+        out.maxCorvettes = Math.min(4, computeMaxCorvettesForStage(stage));
+        out.maxCatalinas = Math.max(1, computeMaxCatalinasForStage(stage));
+        return out;
+    }
+    return computeProgressionMetrics(stage, out);
+}
+
+/**
+ * Amostra o comboio inicial (Fase 0) diretamente à frente do jogador em rota de
+ * interceptação Oeste -> Leste (> 1300 m) para entrar no horizonte visual em ~10-15s.
+ */
+export function sampleOpeningInterceptConvoy(
+    theater: TheaterConfig,
+    anchors: readonly AnchorLike[],
+    refX: number,
+    refZ: number,
+    shipCount: number,
+    longSpacingM: number,
+    latSpacingM: number,
+    outShipX: Float64Array,
+    outShipZ: Float64Array,
+    outEscortX: Float64Array,
+    outEscortZ: Float64Array
+): number {
+    const reqMinDist = Math.max(MIN_ENCOUNTER_SPAWN_DIST_M, INITIAL_ENCOUNTER_DIST_M);
+    const courseHeading = wrapAngle(CONVOY_COURSE_HEADING_RAD + (Math.random() * 2 - 1) * 0.05);
+    const sinH = Math.sin(courseHeading);
+    const cosH = Math.cos(courseHeading);
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+        const brg = -Math.PI * 0.5 + (Math.random() * 2 - 1) * 0.08;
+        const dist = reqMinDist + Math.random() * 60;
+        let sx = refX + Math.sin(brg) * dist;
+        let sz = refZ - Math.cos(brg) * dist;
+
+        let minHullDistSq = Infinity;
+        for (let i = 0; i < shipCount; i++) {
+            const col = shipCount >= 3 ? i % 2 : 0;
+            const row = shipCount >= 3 ? Math.floor(i / 2) : i;
+            const latOffset =
+                shipCount >= 3 ? (col === 0 ? -latSpacingM * 0.5 : latSpacingM * 0.5) : 0;
+            const px = sx - sinH * (row * longSpacingM) + cosH * latOffset;
+            const pz = sz + cosH * (row * longSpacingM) + sinH * latOffset;
+            outShipX[i] = px;
+            outShipZ[i] = pz;
+            const dSq = (px - refX) * (px - refX) + (pz - refZ) * (pz - refZ);
+            if (dSq < minHullDistSq) minHullDistSq = dSq;
+        }
+        if (minHullDistSq < reqMinDist * reqMinDist) {
+            const pushBack = reqMinDist - Math.sqrt(minHullDistSq) + 40;
+            sx -= sinH * pushBack;
+            sz += cosH * pushBack;
+            for (let i = 0; i < shipCount; i++) {
+                const col = shipCount >= 3 ? i % 2 : 0;
+                const row = shipCount >= 3 ? Math.floor(i / 2) : i;
+                const latOffset =
+                    shipCount >= 3 ? (col === 0 ? -latSpacingM * 0.5 : latSpacingM * 0.5) : 0;
+                outShipX[i] = sx - sinH * (row * longSpacingM) + cosH * latOffset;
+                outShipZ[i] = sz + cosH * (row * longSpacingM) + sinH * latOffset;
+            }
+        }
+        let allValid = true;
+        for (let i = 0; i < shipCount; i++) {
+            if (!isSpawnPointClear(theater, anchors, outShipX[i], outShipZ[i], reqMinDist)) {
+                allValid = false;
+                break;
+            }
+        }
+        if (allValid) return courseHeading;
+    }
+
+    return sampleWestboundConvoySpawn(
+        theater,
+        anchors,
+        refX,
+        refZ,
+        shipCount,
+        0,
+        longSpacingM,
+        latSpacingM,
+        reqMinDist,
+        reqMinDist + 200,
+        outShipX,
+        outShipZ,
+        outEscortX,
+        outEscortZ
+    );
 }

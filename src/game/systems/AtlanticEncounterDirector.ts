@@ -10,23 +10,30 @@ import { TargetShip3D } from '../entities/TargetShip3D';
 import { BALANCE_CONFIG } from '../config/balanceConfig';
 import {
     CATALINA_LOOKOUT_ALERT_M,
-    CATALINA_UNLOCK_CORVETTES_SPAWNED,
-    FIRST_CORVETTE_DELAY_SEC,
+    CATALINA_UNLOCK_CORVETTES_SUNK,
+    CONVOY_LAT_SPACING_M,
+    CONVOY_LONG_SPACING_M,
     INITIAL_ENCOUNTER_DIST_M,
     INITIAL_ENCOUNTER_SHIP_COUNT,
     INITIAL_ENCOUNTER_SPEED_MAX_MPS,
     INITIAL_ENCOUNTER_SPEED_MIN_MPS,
     MIN_ENCOUNTER_SPAWN_DIST_M,
+    OPENING_CONVOY_DELAY_SEC,
+    PHASE_0_FALLBACK_SEC,
     computeEscalationTier
 } from '../net/sharedConstants';
 import { getCatalinaSlotForZone } from '../net/MultiplayerRules';
 import { NORTH_ATLANTIC_THEATER } from '../world/NorthAtlanticTheater';
 import {
-    computeProgressionMetrics,
+    computeEncounterPhase,
+    computePhaseSpawnProfile,
     sampleHunterThreatSpawn,
+    sampleOpeningInterceptConvoy,
+    sampleReliefWindowSec,
     sampleWestboundConvoySpawn,
     shouldRecycleEastboundShip,
     type AnchorLike,
+    type EncounterCycleState,
     type ProgressionMetricsOut,
     type ProgressionPhase,
     type ThreatSpawnOut
@@ -144,9 +151,8 @@ export class AtlanticEncounterDirector {
     private currentZoneId: AtlanticZoneId = 'MID_ATLANTIC';
     private currentZoneLabel = 'MID-ATLANTIC GAP';
 
-    private freighterSpawnTimer = 3.5;
+    private freighterSpawnTimer = OPENING_CONVOY_DELAY_SEC;
     private corvetteSpawnTimer = 18;
-    private firstCorvetteTimer = FIRST_CORVETTE_DELAY_SEC;
     private catalinaSpawnTimer: number = BALANCE_CONFIG.encounters.catalinaInitialSpawnDelaySec;
     private readonly catalinaTargetSlot = new Int8Array(
         AtlanticEncounterDirector.MAX_CATALINAS
@@ -157,7 +163,13 @@ export class AtlanticEncounterDirector {
     private get catalinaSlotCooldownSec(): Float64Array {
         return this.catalinaDirector.slotCooldownSec;
     }
-    private progressionPhase: ProgressionPhase = 'OPENING';
+    private progressionPhase: ProgressionPhase = 'PHASE_0_OPENING';
+    private cycleState: EncounterCycleState = 'PEAK';
+    private openingConvoySpawned = false;
+    private phase0Completed = false;
+    private phase0ElapsedSec = 0;
+    private reliefTimerSec = 0;
+    private peakEncounterActive = false;
     private convoysSpawnedCount = 0;
     private convoysSunk = 0;
     private corvettesSpawnedCount = 0;
@@ -358,12 +370,15 @@ export class AtlanticEncounterDirector {
             this.corvettesSpawnedCount,
             activeCorvettes + this.convoysSunk
         );
-        this.progressionPhase =
-            this.corvettesSpawnedCount >= 1
-                ? 'ESCALATING'
-                : this.convoysSpawnedCount >= 1
-                  ? 'FIRST_CORVETTE'
-                  : 'OPENING';
+        this.phase0Completed = this.convoysSunk >= 1 || this.corvettesSpawnedCount >= 1;
+        this.openingConvoySpawned = true;
+        this.progressionPhase = computeEncounterPhase(
+            this.convoysSunk,
+            this.corvettesSunk,
+            this.phase0Completed
+        );
+        this.cycleState = 'PEAK';
+        this.peakEncounterActive = activeCorvettes > 0;
     }
 
     public applyWorldSnapshot(snap: WorldSnapshotBuf, isKeyframe: boolean): void {
@@ -531,13 +546,18 @@ export class AtlanticEncounterDirector {
         this.updateZoneEncounterDirector(dt, subTel, shipsSunk, trackedVessel);
         if (
             subTel.damage.fuelPct <= 0 &&
-            (this.corvettesSpawnedCount >= CATALINA_UNLOCK_CORVETTES_SPAWNED ||
+            this.phase0Completed &&
+            (this.corvettesSunk >= CATALINA_UNLOCK_CORVETTES_SUNK ||
                 this.anchorRegistry.hasAnyHunted()) &&
             !this.catalinaDirector.isGlobalCooldownActive() &&
             !this.atlanticMap.isInsideLorientSafeZone(this.submarine.x, this.submarine.z)
         ) {
             const stage = this.convoysSunk + Math.floor(this.corvettesSunk * 0.5);
-            const metrics = computeProgressionMetrics(stage, this.metricsScratch);
+            const metrics = computePhaseSpawnProfile(
+                this.progressionPhase,
+                stage,
+                this.metricsScratch
+            );
             let activeCatalinas = 0;
             let freeSlot = -1;
             for (let i = 0; i < this.catalinas.length; i++) {
@@ -629,6 +649,10 @@ export class AtlanticEncounterDirector {
 
         for (let i = 0; i < this.catalinas.length; i++) {
             const cat = this.catalinas[i];
+            if (cat.isCrashing) {
+                cat.update(dt, timeSec, this.catalinaSubCtx);
+                continue;
+            }
             if (!cat.isInScene) {
                 this.catalinaTargetSlot[i] = -1;
             }
@@ -715,7 +739,7 @@ export class AtlanticEncounterDirector {
         this.currentZoneId = zone.id;
         this.currentZoneLabel = zone.label;
 
-        if (prevZone !== zone.id) {
+        if (prevZone !== zone.id && this.phase0Completed && this.cycleState === 'PEAK') {
             if (zone.id === 'US_COAST') {
                 this.freighterSpawnTimer = Math.min(this.freighterSpawnTimer, 4.0);
                 this.catalinaSpawnTimer = Math.min(this.catalinaSpawnTimer, 34);
@@ -836,79 +860,129 @@ export class AtlanticEncounterDirector {
         const refAnchor =
             this.pickActivePlayerAnchor(false, false) ?? this.anchorViews[0];
 
-        // 1. Abertura didática: 1 único comboio Oeste -> Leste (> 1300m), sem corvetas
-        if (this.progressionPhase === 'OPENING') {
-            this.freighterSpawnTimer -= dt;
-            if (this.freighterSpawnTimer <= 0) {
-                const spawned = this.spawnWestboundConvoy(
-                    refAnchor,
-                    INITIAL_ENCOUNTER_SHIP_COUNT,
-                    0,
-                    INITIAL_ENCOUNTER_DIST_M,
-                    INITIAL_ENCOUNTER_DIST_M + 200,
-                    subTel.depthState,
-                    true
-                );
-                if (spawned) {
-                    this.progressionPhase = 'FIRST_CORVETTE';
-                    this.firstCorvetteTimer = FIRST_CORVETTE_DELAY_SEC;
-                    this.freighterSpawnTimer = 25;
-                } else {
-                    this.freighterSpawnTimer = BALANCE_CONFIG.encounters.routePendingRecheckSec;
+        // Fase 0 — Abertura Didática: mar vazio no início, depois 1 comboio (2 mercantes, 0 corvetas, 0 Catalinas)
+        if (!this.phase0Completed) {
+            this.progressionPhase = 'PHASE_0_OPENING';
+            if (!this.openingConvoySpawned) {
+                this.freighterSpawnTimer -= dt;
+                if (this.freighterSpawnTimer <= 0) {
+                    const spawned = this.spawnWestboundConvoy(
+                        refAnchor,
+                        INITIAL_ENCOUNTER_SHIP_COUNT,
+                        0,
+                        INITIAL_ENCOUNTER_DIST_M,
+                        INITIAL_ENCOUNTER_DIST_M + 60,
+                        subTel.depthState,
+                        true
+                    );
+                    if (spawned) {
+                        this.openingConvoySpawned = true;
+                        this.phase0ElapsedSec = 0;
+                    } else {
+                        this.freighterSpawnTimer = BALANCE_CONFIG.encounters.routePendingRecheckSec;
+                    }
+                }
+            } else {
+                this.phase0ElapsedSec += dt;
+                if (
+                    this.convoysSunk >= 1 ||
+                    activeFreighters === 0 ||
+                    this.phase0ElapsedSec >= PHASE_0_FALLBACK_SEC
+                ) {
+                    this.phase0Completed = true;
+                    this.progressionPhase = computeEncounterPhase(
+                        this.convoysSunk,
+                        this.corvettesSunk,
+                        true
+                    );
+                    this.cycleState = 'RELIEF';
+                    this.reliefTimerSec = sampleReliefWindowSec();
+                    this.peakEncounterActive = false;
                 }
             }
             return;
         }
 
-        // 2. 1ª Corvette: após abertura, nasce a > 1300m já em trajetória de rastreio
-        if (this.progressionPhase === 'FIRST_CORVETTE') {
-            this.firstCorvetteTimer -= dt;
-            if (this.convoysSunk >= 1 || this.firstCorvetteTimer <= 0) {
-                const target =
-                    this.pickActivePlayerAnchor(false, true) ?? refAnchor;
-                const spawned = this.spawnHunterCorvette(target, subTel.depthState);
-                if (spawned) {
-                    this.progressionPhase = 'ESCALATING';
-                    const stage = this.convoysSunk + Math.floor(this.corvettesSunk * 0.5);
-                    const metrics = computeProgressionMetrics(stage, this.metricsScratch);
-                    this.freighterSpawnTimer = Math.min(this.freighterSpawnTimer, 10);
-                    this.corvetteSpawnTimer = metrics.corvetteIntervalSec;
-                } else {
-                    this.firstCorvetteTimer = BALANCE_CONFIG.encounters.routePendingRecheckSec;
-                }
-            }
-            return;
-        }
-
-        // 3. Escalada exponencial: comboios escoltados Oeste -> Leste + corvetas caçadoras
+        // Fases 1, 2, 3 + Ciclo Dente de Serra (PICO <-> ALÍVIO)
+        this.progressionPhase = computeEncounterPhase(
+            this.convoysSunk,
+            this.corvettesSunk,
+            true
+        );
         const stage = this.convoysSunk + Math.floor(this.corvettesSunk * 0.5);
-        const metrics = computeProgressionMetrics(stage, this.metricsScratch);
+        const metrics = computePhaseSpawnProfile(
+            this.progressionPhase,
+            stage,
+            this.metricsScratch
+        );
 
-        if (activeFreighters < AtlanticEncounterDirector.MAX_FREIGHTERS) {
-            this.freighterSpawnTimer -= dt;
-            if (this.freighterSpawnTimer <= 0 || activeFreighters === 0) {
-                const minD = BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM;
-                const maxD = BALANCE_CONFIG.encounters.maxSurfaceSpawnDistanceM;
-                const spawned = this.spawnWestboundConvoy(
-                    refAnchor,
-                    metrics.convoySize,
-                    metrics.escortCount,
-                    minD,
-                    maxD,
-                    subTel.depthState,
-                    false
-                );
-                this.freighterSpawnTimer = spawned
-                    ? metrics.convoyIntervalSec
-                    : BALANCE_CONFIG.encounters.routePendingRecheckSec;
+        let activeCatalinas = 0;
+        for (let i = 0; i < this.catalinas.length; i++) {
+            if (this.catalinas[i].isInScene) {
+                activeCatalinas++;
             }
         }
+        const anyHunted = this.anchorRegistry.hasAnyHunted();
 
-        if (activeCorvettes < metrics.maxCorvettes) {
-            this.corvetteSpawnTimer -= dt;
-            if (this.corvetteSpawnTimer <= 0) {
-                const target =
-                    this.pickActivePlayerAnchor(false, true) ?? refAnchor;
+        if (this.cycleState === 'RELIEF') {
+            this.reliefTimerSec -= dt;
+            if (this.reliefTimerSec <= 0) {
+                this.cycleState = 'PEAK';
+                this.freighterSpawnTimer = 0;
+                this.corvetteSpawnTimer = 0;
+                this.peakEncounterActive = false;
+            }
+            if (!anyHunted) {
+                return;
+            }
+        } else if (
+            this.peakEncounterActive &&
+            activeFreighters === 0 &&
+            activeCorvettes === 0 &&
+            activeCatalinas === 0
+        ) {
+            this.cycleState = 'RELIEF';
+            this.reliefTimerSec = sampleReliefWindowSec();
+            this.peakEncounterActive = false;
+            return;
+        }
+
+        if (this.cycleState === 'PEAK') {
+            const allowStacking = this.progressionPhase === 'PHASE_3_CLIMAX';
+            if (
+                activeFreighters < AtlanticEncounterDirector.MAX_FREIGHTERS &&
+                (allowStacking || (!this.peakEncounterActive && activeFreighters === 0 && activeCorvettes === 0))
+            ) {
+                this.freighterSpawnTimer -= dt;
+                if (this.freighterSpawnTimer <= 0 || activeFreighters === 0) {
+                    const minD = BALANCE_CONFIG.encounters.minSurfaceSpawnDistanceM;
+                    const maxD = BALANCE_CONFIG.encounters.maxSurfaceSpawnDistanceM;
+                    const spawned = this.spawnWestboundConvoy(
+                        refAnchor,
+                        metrics.convoySize,
+                        metrics.escortCount,
+                        minD,
+                        maxD,
+                        subTel.depthState,
+                        false
+                    );
+                    if (spawned) {
+                        this.peakEncounterActive = true;
+                        this.freighterSpawnTimer = metrics.convoyIntervalSec;
+                    } else {
+                        this.freighterSpawnTimer = BALANCE_CONFIG.encounters.routePendingRecheckSec;
+                    }
+                }
+            }
+
+            if (
+                allowStacking &&
+                activeCorvettes < metrics.maxCorvettes &&
+                this.corvetteSpawnTimer > 0
+            ) {
+                this.corvetteSpawnTimer -= dt;
+            } else if (allowStacking && activeCorvettes < metrics.maxCorvettes) {
+                const target = this.pickActivePlayerAnchor(false, true) ?? refAnchor;
                 const spawned = this.spawnHunterCorvette(target, subTel.depthState);
                 this.corvetteSpawnTimer = spawned
                     ? metrics.corvetteIntervalSec
@@ -916,20 +990,13 @@ export class AtlanticEncounterDirector {
             }
         }
 
-        // 4. Catalina: desbloqueia após 2ª corveta (ou HUNTED); cooldown global pós-abate 5-9 min
-        let activeCatalinas = 0;
-        for (let i = 0; i < this.catalinas.length; i++) {
-            if (this.catalinas[i].isInScene) {
-                activeCatalinas++;
-            }
-        }
-
+        // Catalina: desbloqueia após 2ª corveta afundada (ou HUNTED); cooldown global 5-9 min
         const catalinaUnlocked =
-            this.corvettesSpawnedCount >= CATALINA_UNLOCK_CORVETTES_SPAWNED ||
-            this.anchorRegistry.hasAnyHunted();
+            this.corvettesSunk >= CATALINA_UNLOCK_CORVETTES_SUNK || anyHunted;
 
         if (
             catalinaUnlocked &&
+            (this.cycleState === 'PEAK' || anyHunted) &&
             !this.catalinaDirector.isGlobalCooldownActive() &&
             activeCatalinas < metrics.maxCatalinas
         ) {
@@ -1000,27 +1067,39 @@ export class AtlanticEncounterDirector {
             }
         }
 
-        const longSpacing =
-            TargetShip3D.HALF_LENGTH * 2 * BALANCE_CONFIG.encounters.convoyLongitudinalSpacingMult;
-        const latSpacing =
-            TargetShip3D.COLLISION_RADIUS * 0.65 * BALANCE_CONFIG.encounters.convoyLateralSpacingMult;
+        const longSpacing = CONVOY_LONG_SPACING_M;
+        const latSpacing = CONVOY_LAT_SPACING_M;
 
-        const courseHeading = sampleWestboundConvoySpawn(
-            NORTH_ATLANTIC_THEATER,
-            this.anchorViews,
-            refAnchor.x,
-            refAnchor.z,
-            freeCount,
-            escortCount,
-            longSpacing,
-            latSpacing,
-            minDistM,
-            maxDistM,
-            this.candShipX,
-            this.candShipZ,
-            this.candEscortX,
-            this.candEscortZ
-        );
+        const courseHeading = isOpening
+            ? sampleOpeningInterceptConvoy(
+                  NORTH_ATLANTIC_THEATER,
+                  this.anchorViews,
+                  refAnchor.x,
+                  refAnchor.z,
+                  freeCount,
+                  longSpacing,
+                  latSpacing,
+                  this.candShipX,
+                  this.candShipZ,
+                  this.candEscortX,
+                  this.candEscortZ
+              )
+            : sampleWestboundConvoySpawn(
+                  NORTH_ATLANTIC_THEATER,
+                  this.anchorViews,
+                  refAnchor.x,
+                  refAnchor.z,
+                  freeCount,
+                  escortCount,
+                  longSpacing,
+                  latSpacing,
+                  minDistM,
+                  maxDistM,
+                  this.candShipX,
+                  this.candShipZ,
+                  this.candEscortX,
+                  this.candEscortZ
+              );
         if (Number.isNaN(courseHeading)) return false;
 
         const groupId = this.nextConvoyGroupId++;

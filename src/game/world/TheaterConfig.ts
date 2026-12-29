@@ -125,26 +125,27 @@ export function isInsideTheaterHarborDock(
     return false;
 }
 
+const ZONE_LORIENT_DOCK = { id: 'LORIENT_HARBOR' as AtlanticZoneId, label: 'BASE DE LORIENT (KEROMAN)' };
+const ZONE_LORIENT_APPROACH = { id: 'LORIENT_HARBOR' as AtlanticZoneId, label: 'BAY OF BISCAY • LORIENT' };
+const ZONE_MID_ATLANTIC_FALLBACK = { id: 'MID_ATLANTIC' as AtlanticZoneId, label: 'MID-ATLANTIC GAP' };
+
 export function getTheaterZoneAt(
     theater: TheaterConfig,
     x: number,
     z: number
 ): { id: AtlanticZoneId; label: string } {
     if (isInsideTheaterHarborSafeZone(theater, x, z)) {
-        return {
-            id: 'LORIENT_HARBOR',
-            label: isInsideTheaterHarborDock(theater, x, z)
-                ? 'BASE DE LORIENT (KEROMAN)'
-                : 'BAY OF BISCAY • LORIENT'
-        };
+        return isInsideTheaterHarborDock(theater, x, z)
+            ? ZONE_LORIENT_DOCK
+            : ZONE_LORIENT_APPROACH;
     }
     for (let i = 0; i < theater.zones.length; i++) {
         const zone = theater.zones[i];
         if (x >= zone.minX && x <= zone.maxX) {
-            return { id: zone.id, label: zone.label };
+            return zone;
         }
     }
-    return { id: 'MID_ATLANTIC', label: 'MID-ATLANTIC GAP' };
+    return ZONE_MID_ATLANTIC_FALLBACK;
 }
 
 function isPointInPolygonXZ(xz: Float32Array, x: number, z: number): boolean {

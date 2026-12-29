@@ -491,7 +491,7 @@ export class CombatAndAudioBridge {
         if (hitRes.sunkNow) {
             const killWeapon: KillWeaponKind = weapon === 'TORPEDO' ? 'TORPEDO' : 'DECK_88';
             const zone = this.atlanticMap.getZoneAt(hitX, hitZ).id;
-            const isCorvette = hitRes.tonnage <= 1500;
+            const isCorvette = hitRes.tonnage > 0 && hitRes.tonnage <= 1500;
             const grt = isCorvette
                 ? this.logbook.recordCorvetteSunk(zone, killWeapon)
                 : this.logbook.recordMerchantSunk(zone, hitRes.tonnage, killWeapon);
@@ -545,10 +545,14 @@ export class CombatAndAudioBridge {
                         cv.z
                     );
                     const relDeg = Phaser.Math.Wrap(trueDeg - subTel.headingDeg, 0, 360);
-                    if (
-                        relDeg < BALANCE_CONFIG.sensors.hydrophoneBlindZoneStartDeg ||
-                        relDeg > BALANCE_CONFIG.sensors.hydrophoneBlindZoneEndDeg
-                    ) {
+                    const hydroDamaged = subTel.damage.hydrophone >= SubsystemState.DAMAGED;
+                    const blindStart = hydroDamaged
+                        ? 115
+                        : BALANCE_CONFIG.sensors.hydrophoneBlindZoneStartDeg;
+                    const blindEnd = hydroDamaged
+                        ? 245
+                        : BALANCE_CONFIG.sensors.hydrophoneBlindZoneEndDeg;
+                    if (relDeg < blindStart || relDeg > blindEnd) {
                         corvetteInHydrophone = true;
                         const sig = Phaser.Math.Clamp(
                             1 - (d / maxHydroRange) * 0.7,

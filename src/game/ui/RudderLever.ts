@@ -240,8 +240,8 @@ export class RudderLever extends Phaser.GameObjects.Container {
         const hw = RudderLever.PANEL_W / 2;
         const hh = RudderLever.PANEL_H / 2;
 
-        g.fillStyle(0x071018, 0.58);
-        g.lineStyle(1, 0x3b5060, 0.52);
+        g.fillStyle(0x071018, 0.42);
+        g.lineStyle(0.85, 0x4b687c, 0.38);
         g.fillRoundedRect(-hw, -hh, RudderLever.PANEL_W, RudderLever.PANEL_H, 6);
         g.strokeRoundedRect(-hw, -hh, RudderLever.PANEL_W, RudderLever.PANEL_H, 6);
 

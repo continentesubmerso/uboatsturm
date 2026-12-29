@@ -61,12 +61,21 @@ import {
     type SnapshotDecodeOut
 } from './BotPacketCodec.js';
 import {
+    DIESEL_CAPACITY_MULT,
     EVT_CATALINA_DOWN,
     EVT_CORVETTE_SUNK,
+    EVT_FF_WARNING,
+    EVT_HUNT_ON,
+    EVT_RENEGADE_ON,
     EVT_SHIP_SUNK,
+    EVT_SUB_DAMAGE,
     FF_FLAK20_FLOOD_PCT,
     FF_GUN88_FLOOD_PCT,
-    FF_TORPEDO_FLOOD_PCT
+    FF_PENALTY_GRT_PER_HIT,
+    FF_TORPEDO_FLOOD_PCT,
+    SUB_FLAG_HUNTED,
+    SUB_FLAG_RENEGADE,
+    SUB_FLAG_SPAWN_PROTECTED
 } from '../../game/net/sharedConstants.js';
 import { stepBotAutoPatrol, type AutoPatrolMode } from './BotAutoPatrol.js';
 import { PROPULSION_MATRIX, THROTTLE_STAGES } from '../../game/PropulsionMatrix.js';
@@ -90,6 +99,10 @@ const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 const DEPTH_LABEL = ['SURFACE', 'PERISCOPE', 'DEEP'] as const;
 const THROTTLE_SPEED_MPS = [-6.5, 0, 5.6, 11.2, 16.8] as const;
+const FUEL_BURN_PCT_PER_SEC = [0.045, 0.008, 0.04, 0.09, 0.16] as const;
+const GRT_MERCHANT_EST = 5500;
+const GRT_CORVETTE = 925;
+const GRT_CATALINA = 1500;
 const MAX_EVENTS = 20;
 const TACTICAL_MAX_DIST_M = 3500;
 const TACTICAL_MAX_ITEMS = 4;
@@ -98,15 +111,14 @@ const TACTICAL_VERBOSE_EVENTS = 10;
 
 export type { AutoPatrolMode };
 
-const SUB_FLAG_RENEGADE = 1 << 0;
-const SUB_FLAG_HUNTED = 1 << 1;
-const SUB_FLAG_SPAWN_PROTECTED = 1 << 7;
-
-const EVT_RENEGADE_ON = 5;
-const EVT_HUNT_ON = 7;
-const EVT_SUB_DAMAGE = 8;
-
-const WEAPON_DAMAGE_PCT = [FF_TORPEDO_FLOOD_PCT, FF_GUN88_FLOOD_PCT, FF_FLAK20_FLOOD_PCT, 30, 60] as const;
+const WEAPON_DAMAGE_PCT = [
+    FF_TORPEDO_FLOOD_PCT,
+    FF_GUN88_FLOOD_PCT,
+    FF_FLAK20_FLOOD_PCT,
+    30,
+    60,
+    0
+] as const;
 
 export interface BotEventEntry {
     tMs: number;
@@ -140,9 +152,11 @@ export class BotClient {
     private depthState = 0; // 0=SURFACE, 1=PERISCOPE, 2=DEEP
     private hullPct = 100;
     private batteryPct = 100;
+    private fuelPct = 100;
+    private grtTotal = 0;
     private ammoTorp = 14;
-    private ammoGun88 = 60;
-    private ammoFlak = 200;
+    private ammoGun88 = 40;
+    private ammoFlak = 240;
     private crewMask = 0x3f;
     private flags = 0;
     private convoysSunk = 0;
@@ -350,6 +364,10 @@ export class BotClient {
             if (this.batteryPct <= 0 && this.depthState > 0) {
                 this.depthState = 0;
             }
+            if (this.depthState === 0 && this.fuelPct > 0) {
+                const baseBurn = FUEL_BURN_PCT_PER_SEC[this.throttleIdx] ?? 0.04;
+                this.fuelPct = Math.max(0, this.fuelPct - (baseBurn / DIESEL_CAPACITY_MULT) * dt);
+            }
 
             // Separação física longitudinal 3×3 contra outros submarinos na mesma cota
             for (let i = 0; i < this.remoteSubs.length; i++) {
@@ -410,6 +428,7 @@ export class BotClient {
 
         switch (type) {
             case MSG_ROOM_LIST: {
+                if (r.remaining() < 1) return;
                 const count = r.readU8();
                 const items: RoomListItem[] = [];
                 for (let i = 0; i < count && r.remaining() >= 30; i++) {
@@ -428,23 +447,30 @@ export class BotClient {
                 break;
             }
             case MSG_JOIN_ACK: {
+                if (r.remaining() < 8) return;
                 const result = r.readU8();
                 const slotId = r.readU8();
                 const hostSlot = r.readU8();
                 const hostEpoch = r.readU8();
+                r.readU32(); // serverTimeMs
+                const ackCode =
+                    r.remaining() >= ROOM_CODE_LEN ? r.readFixedAscii(ROOM_CODE_LEN) : '';
                 if (result === 0) {
                     this.slotId = slotId;
                     this.hostSlot = hostSlot;
                     this.hostEpoch = hostEpoch;
+                    if (ackCode) this.roomCode = ackCode;
                     const spawn = computeMultiplayerSpawn(slotId, this.remoteSubs, this.spawnScratch);
                     this.x = spawn.x;
                     this.z = spawn.z;
                     this.headingRad = spawn.headingRad;
                     this.hullPct = 100;
                     this.batteryPct = 100;
+                    this.fuelPct = 100;
+                    this.grtTotal = 0;
                     this.ammoTorp = 14;
-                    this.ammoGun88 = 60;
-                    this.ammoFlak = 200;
+                    this.ammoGun88 = 40;
+                    this.ammoFlak = 240;
                     this.spawnProtectTimer = MULTIPLAYER_SPAWN_PROTECTION_SEC;
                     this.flags |= SUB_FLAG_SPAWN_PROTECTED;
                     this.startLoop();
@@ -455,6 +481,7 @@ export class BotClient {
                 break;
             }
             case MSG_PLAYER_META: {
+                if (r.remaining() < 20) return;
                 const slotId = r.readU8();
                 const conn = r.readU8() !== 0;
                 const callsign = r.readFixedAscii(MAX_CALLSIGN_LEN);
@@ -471,7 +498,7 @@ export class BotClient {
                 break;
             }
             case MSG_SUB_STATE: {
-                if (r.remaining() < 24) return;
+                if (r.remaining() < 26) return;
                 decodeSubState(r, this.rxSubBuf);
                 if (senderSlot >= 0 && senderSlot < 5 && senderSlot !== this.slotId) {
                     const m = this.remoteSubs[senderSlot];
@@ -540,6 +567,17 @@ export class BotClient {
                         this.patrolFirstHitSec = Math.round(((Date.now() - this.patrolStartMs) / 1000) * 10) / 10;
                     }
                 }
+                if (a === this.slotId) {
+                    if (ev === EVT_SHIP_SUNK) {
+                        this.grtTotal += GRT_MERCHANT_EST;
+                    } else if (ev === EVT_CORVETTE_SUNK) {
+                        this.grtTotal += GRT_CORVETTE;
+                    } else if (ev === EVT_CATALINA_DOWN) {
+                        this.grtTotal += GRT_CATALINA;
+                    } else if (ev === EVT_FF_WARNING) {
+                        this.grtTotal = Math.max(0, this.grtTotal - FF_PENALTY_GRT_PER_HIT);
+                    }
+                }
                 if (this.patrolActive && ev === EVT_SUB_DAMAGE && b === this.slotId) {
                     this.patrolHitsConfirmedIndirect++;
                     if (this.patrolFirstHitSec === null) {
@@ -559,9 +597,10 @@ export class BotClient {
                         this.headingRad = spawn.headingRad;
                         this.hullPct = 100;
                         this.batteryPct = 100;
+                        this.fuelPct = 100;
                         this.ammoTorp = 14;
-                        this.ammoGun88 = 60;
-                        this.ammoFlak = 200;
+                        this.ammoGun88 = 40;
+                        this.ammoFlak = 240;
                         this.flags &= ~(SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED);
                         this.spawnProtectTimer = MULTIPLAYER_SPAWN_PROTECTION_SEC;
                         this.flags |= SUB_FLAG_SPAWN_PROTECTED;
@@ -575,6 +614,7 @@ export class BotClient {
                 break;
             }
             case MSG_HOST_TRANSFER: {
+                if (r.remaining() < 3) return;
                 this.hostSlot = r.readU8();
                 this.hostEpoch = r.readU8();
                 this.pushEvent('HOST_TRANSFER', `newHost=${this.hostSlot} epoch=${this.hostEpoch}`);
@@ -822,6 +862,8 @@ export class BotClient {
                     dep: DEPTH_LABEL[this.depthState] ?? 'SURFACE',
                     hull: Math.round(this.hullPct),
                     bat: Math.round(this.batteryPct),
+                    fuel: Math.round(this.fuelPct * 10) / 10,
+                    grt: this.grtTotal,
                     flg: this.flags
                 }
             });
@@ -985,6 +1027,9 @@ export class BotClient {
             batRate,
             batDir,
             batEstimated: true,
+            fuel: Math.round(this.fuelPct * 10) / 10,
+            fuelEstimated: true,
+            grt: this.grtTotal,
             ammo: { torp: this.ammoTorp, gun88: this.ammoGun88, flak: this.ammoFlak },
             flg: this.flags
         };

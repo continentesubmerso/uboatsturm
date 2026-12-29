@@ -13,6 +13,9 @@ import {
     MSG_PLAYER_META,
     MSG_SUB_STATE,
     MSG_HIT,
+    MSG_STATE_EVENT,
+    EVT_PLAYER_RESPAWN,
+    FF_REHABILITATED_POINTS,
     SUB_FLAG_RENEGADE,
     SUB_FLAG_HUNTED,
     MULTIPLAYER_MAX_PLAYERS
@@ -136,7 +139,7 @@ async function main() {
             }
             return;
         }
-        if (type === MSG_SUB_STATE && bytes.byteLength >= 28) {
+        if (type === MSG_SUB_STATE && bytes.byteLength >= 30) {
             if (senderSlot >= 0 && senderSlot < MAX_PLAYERS) {
                 const p = world.players[senderSlot];
                 p.connected = true;
@@ -148,6 +151,16 @@ async function main() {
                 const clientFlags = dv.getUint8(21);
                 const hostAuthMask = SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED;
                 p.flags = (clientFlags & ~hostAuthMask) | (p.flags & hostAuthMask);
+            }
+            return;
+        }
+        if (type === MSG_STATE_EVENT && bytes.byteLength >= 16) {
+            const eventCode = dv.getUint8(4);
+            const a = dv.getUint8(5);
+            if (eventCode === EVT_PLAYER_RESPAWN && a >= 0 && a < MAX_PLAYERS) {
+                const p = world.players[a];
+                p.flags &= ~(SUB_FLAG_RENEGADE | SUB_FLAG_HUNTED);
+                p.ffPoints = Math.min(p.ffPoints, FF_REHABILITATED_POINTS);
             }
             return;
         }

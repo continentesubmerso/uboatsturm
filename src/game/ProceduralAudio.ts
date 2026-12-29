@@ -194,11 +194,18 @@ export class ProceduralAudio implements IAudioSink {
     // Estado do sequenciador musical do Splash Screen
     private splashMusicWanted = false;
     private splashNodes: SplashMusicNodes | null = null;
+    private retiringSplashNodes: SplashMusicNodes | null = null;
     private splashActiveSources = new Set<AudioScheduledSourceNode>();
     private splashSchedulerId: number | null = null;
     private splashFadeCleanupId: number | null = null;
     private splashNextNoteTime = 0;
     private splashCurrentStep = 0;
+    private lastFlak20ShotTime = -1;
+    private lastFlakImpactTime = -1;
+    private lastExplosionTime = -1;
+    private lastWaterSplashTime = -1;
+    private lastSonarPingTime = -1;
+    private lastCannonFireTime = -1;
 
     // Estado dos loops contínuos reativos do gameplay
     private gameplayActive = false;
@@ -242,10 +249,14 @@ export class ProceduralAudio implements IAudioSink {
         if (!ctx) {
             return;
         }
-        if (ctx.state === 'suspended') {
-            void ctx.resume().then(() => {
-                this.syncDeferredState();
-            });
+        const state = ctx.state as string;
+        if (state === 'suspended' || state === 'interrupted') {
+            void ctx
+                .resume()
+                .then(() => {
+                    this.syncDeferredState();
+                })
+                .catch(() => {});
         } else {
             this.syncDeferredState();
         }
@@ -334,8 +345,9 @@ export class ProceduralAudio implements IAudioSink {
         if (!this.ctx) {
             return null;
         }
-        if (this.ctx.state === 'suspended' && this.hasStickyUserActivation()) {
-            void this.ctx.resume();
+        const state = this.ctx.state as string;
+        if ((state === 'suspended' || state === 'interrupted') && this.hasStickyUserActivation()) {
+            void this.ctx.resume().catch(() => {});
         }
         return this.ctx.state === 'running' ? this.ctx : null;
     }
@@ -463,17 +475,26 @@ export class ProceduralAudio implements IAudioSink {
             window.clearTimeout(this.splashFadeCleanupId);
             this.splashFadeCleanupId = null;
         }
+        if (this.retiringSplashNodes) {
+            this.disconnectSplashNodeGroup(this.retiringSplashNodes);
+            this.retiringSplashNodes = null;
+            this.splashActiveSources.clear();
+        }
 
         if (!this.ctx && this.hasStickyUserActivation()) {
             this.ensureContext();
         }
         if (this.ctx) {
-            if (this.ctx.state === 'suspended' && this.hasStickyUserActivation()) {
-                void this.ctx.resume().then(() => {
-                    if (this.splashMusicWanted && !this.splashNodes) {
-                        this.bootSplashSequencer();
-                    }
-                });
+            const state = this.ctx.state as string;
+            if ((state === 'suspended' || state === 'interrupted') && this.hasStickyUserActivation()) {
+                void this.ctx
+                    .resume()
+                    .then(() => {
+                        if (this.splashMusicWanted && !this.splashNodes) {
+                            this.bootSplashSequencer();
+                        }
+                    })
+                    .catch(() => {});
             } else if (this.ctx.state === 'running' && !this.splashNodes) {
                 this.bootSplashSequencer();
             }
@@ -592,9 +613,17 @@ export class ProceduralAudio implements IAudioSink {
 
         if (this.splashFadeCleanupId !== null) {
             window.clearTimeout(this.splashFadeCleanupId);
+            this.splashFadeCleanupId = null;
         }
+        if (this.retiringSplashNodes) {
+            this.disconnectSplashNodeGroup(this.retiringSplashNodes);
+        }
+        this.retiringSplashNodes = retiringNodes;
         this.splashFadeCleanupId = window.setTimeout(() => {
             this.splashFadeCleanupId = null;
+            if (this.retiringSplashNodes === retiringNodes) {
+                this.retiringSplashNodes = null;
+            }
             this.disconnectSplashNodeGroup(retiringNodes);
             this.splashActiveSources.clear();
         }, 560);
@@ -1508,6 +1537,8 @@ export class ProceduralAudio implements IAudioSink {
         const ctx = this.getRunningContext();
         if (!ctx || !this.sfxGain || !this.whiteNoiseBuffer) return;
         const now = ctx.currentTime;
+        if (!isPlayer88mm && now - this.lastCannonFireTime < 0.09) return;
+        this.lastCannonFireTime = now;
         const atten = isPlayer88mm ? 1.0 : this.distanceAttenuation(distanceM, 950) * 0.78;
 
         const osc = ctx.createOscillator();
@@ -1686,6 +1717,8 @@ export class ProceduralAudio implements IAudioSink {
         const ctx = this.getRunningContext();
         if (!ctx || !this.sfxGain || !this.whiteNoiseBuffer) return;
         const now = ctx.currentTime;
+        if (now - this.lastFlak20ShotTime < 0.06) return;
+        this.lastFlak20ShotTime = now;
 
         const body = ctx.createOscillator();
         body.type = 'triangle';
@@ -1753,6 +1786,8 @@ export class ProceduralAudio implements IAudioSink {
         const ctx = this.getRunningContext();
         if (!ctx || !this.sfxGain || !this.whiteNoiseBuffer) return;
         const now = ctx.currentTime;
+        if (now - this.lastFlakImpactTime < 0.06) return;
+        this.lastFlakImpactTime = now;
         const impact = ctx.createOscillator();
         impact.type = 'sine';
         impact.frequency.setValueAtTime(920, now);
@@ -1889,6 +1924,8 @@ export class ProceduralAudio implements IAudioSink {
         const ctx = this.getRunningContext();
         if (!ctx || !this.sfxGain || !this.brownNoiseBuffer) return;
         const now = ctx.currentTime;
+        if (now - this.lastExplosionTime < 0.07) return;
+        this.lastExplosionTime = now;
         const scale = Math.max(0.25, Math.min(1.4, intensity)) * this.distanceAttenuation(distanceM, 1650);
 
         const subOsc = ctx.createOscillator();
@@ -1949,6 +1986,8 @@ export class ProceduralAudio implements IAudioSink {
     ): void {
         const ctx = this.getRunningContext();
         if (!ctx || !this.sfxGain || !this.whiteNoiseBuffer) return;
+        if (ctx.currentTime - this.lastWaterSplashTime < 0.07) return;
+        this.lastWaterSplashTime = ctx.currentTime;
         const now =
             ctx.currentTime +
             Math.max(0.03, Number.isFinite(acousticDelaySec) ? acousticDelaySec : 0);
@@ -1990,6 +2029,8 @@ export class ProceduralAudio implements IAudioSink {
         const ctx = this.getRunningContext();
         if (!ctx || !this.sfxGain) return;
         const now = ctx.currentTime;
+        if (now - this.lastSonarPingTime < 0.35) return;
+        this.lastSonarPingTime = now;
         const atten = this.distanceAttenuation(distanceM, 760);
 
         const osc = ctx.createOscillator();
@@ -2103,10 +2144,10 @@ export class ProceduralAudio implements IAudioSink {
 
     /** Alarme breve de avaria crítica em subsistema. */
     public playDamageAlarm(): void {
-        if (!this.ctx || !this.sfxGain || this.muted) {
+        const ctx = this.getRunningContext();
+        if (!ctx || !this.sfxGain || this.muted) {
             return;
         }
-        const ctx = this.ctx;
         const now = ctx.currentTime;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -2128,10 +2169,10 @@ export class ProceduralAudio implements IAudioSink {
 
     /** Estalo metálico sutil de casco sob pressão em cota periscópica. */
     public playHullCreak(): void {
-        if (!this.ctx || !this.sfxGain || this.muted) {
+        const ctx = this.getRunningContext();
+        if (!ctx || !this.sfxGain || this.muted) {
             return;
         }
-        const ctx = this.ctx;
         const now = ctx.currentTime;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();

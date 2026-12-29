@@ -87,6 +87,8 @@ export class RemoteSubmarine3D implements TorpedoTargetable, ShellTargetable {
             ENTITY_SCALE_CONFIG.submarine.y,
             ENTITY_SCALE_CONFIG.submarine.z
         );
+        this.rootNode.maxDrawDist = 1400;
+        this.rootNode.cullRadius = 42;
         this.rootNode.visible = false;
 
         this.hullTiltNode = new Node3D(null);

@@ -327,8 +327,26 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
     private readonly camTrueUp = new Phaser.Math.Vector3();
 
     private readonly opaqueQueue: Node3D[] = [];
+    private readonly translucentPool: Array<{ node: Node3D; distSq: number }> = [];
     private readonly translucentQueue: Array<{ node: Node3D; distSq: number }> = [];
     private readonly translucentSorted: Node3D[] = [];
+    private translucentCount = 0;
+
+    private static readonly PERI_COLOR: readonly [number, number, number] = [0.16, 0.37, 0.43];
+    private static readonly compareTranslucentDesc = (
+        a: { node: Node3D; distSq: number },
+        b: { node: Node3D; distSq: number }
+    ): number => b.distSq - a.distSq;
+
+    private readonly dirProjScratch = { x: 0, y: 0, visible: false };
+    private readonly dirOutScratch = {
+        x: 0,
+        y: 0,
+        inFront: false,
+        onScreen: false,
+        dirX: 0,
+        dirY: 0
+    };
 
     private elapsedTimeSec = 0;
 
@@ -445,6 +463,7 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
 
         this.opaqueQueue.length = 0;
         this.translucentQueue.length = 0;
+        this.translucentCount = 0;
         this.collectRenderableNodes(this.root);
         this.drawMeshBatch(gl, this.opaqueQueue, true);
 
@@ -458,7 +477,7 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
 
         // 4. Partículas e malhas translúcidas, de trás para frente
         if (this.translucentQueue.length > 0) {
-            this.translucentQueue.sort((a, b) => b.distSq - a.distSq);
+            this.translucentQueue.sort(ArcadeWorld3D.compareTranslucentDesc);
             this.translucentSorted.length = 0;
             for (let i = 0; i < this.translucentQueue.length; i++) {
                 this.translucentSorted.push(this.translucentQueue[i].node);
@@ -509,7 +528,8 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
         wy: number,
         wz: number,
         screenWidth: number,
-        screenHeight: number
+        screenHeight: number,
+        out: { x: number; y: number; inFront: boolean; onScreen: boolean; dirX: number; dirY: number } = this.dirOutScratch
     ): { x: number; y: number; inFront: boolean; onScreen: boolean; dirX: number; dirY: number } {
         const vx = wx - this.cameraEye.x;
         const vy = wy - this.cameraEye.y;
@@ -534,7 +554,14 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
             dirY = 1;
         }
 
-        const proj = this.projectToScreen(wx, wy, wz, screenWidth, screenHeight);
+        const proj = this.projectToScreen(
+            wx,
+            wy,
+            wz,
+            screenWidth,
+            screenHeight,
+            this.dirProjScratch
+        );
         const inFront = fwdDot > 0.1 && proj.visible;
         const onScreen =
             inFront &&
@@ -543,14 +570,13 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
             proj.y >= 52 &&
             proj.y <= screenHeight - 76;
 
-        return {
-            x: proj.x,
-            y: proj.y,
-            inFront,
-            onScreen,
-            dirX,
-            dirY
-        };
+        out.x = proj.x;
+        out.y = proj.y;
+        out.inFront = inFront;
+        out.onScreen = onScreen;
+        out.dirX = dirX;
+        out.dirY = dirY;
+        return out;
     }
 
     /** Intersecta um raio da tela (mouse/ponteiro) com um plano horizontal `y = planeY`. */
@@ -602,7 +628,7 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
         const uw = Phaser.Math.Clamp((waveAtEye - this.cameraEye.y + 0.6) / 2.2, 0, 1);
         this.underwaterBlend = uw;
 
-        const periColor: [number, number, number] = [0.16, 0.37, 0.43];
+        const periColor = ArcadeWorld3D.PERI_COLOR;
         for (let i = 0; i < 3; i++) {
             const surfCol = Phaser.Math.Linear(
                 this.fogColorSurface[i],
@@ -725,6 +751,10 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
 
         let lastGeoKey: string | null = null;
         let lastEntry: GPUGeometryEntry | undefined;
+        let lastCullFace: boolean | null = null;
+        let lastAlpha = -1;
+        let lastUnlit = -1;
+        let lastGrid = -1;
 
         for (let i = 0; i < nodes.length; i++) {
             const node = nodes[i];
@@ -749,11 +779,15 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
 
             if (!lastEntry || lastEntry.data.vertexCount === 0) continue;
 
-            if (allowCull && !node.doubleSided) {
-                gl.enable(gl.CULL_FACE);
-                gl.cullFace(gl.BACK);
-            } else {
-                gl.disable(gl.CULL_FACE);
+            const wantCull = allowCull && !node.doubleSided;
+            if (wantCull !== lastCullFace) {
+                lastCullFace = wantCull;
+                if (wantCull) {
+                    gl.enable(gl.CULL_FACE);
+                    gl.cullFace(gl.BACK);
+                } else {
+                    gl.disable(gl.CULL_FACE);
+                }
             }
 
             const r = ((node.color >> 16) & 0xff) / 255;
@@ -762,9 +796,20 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
 
             gl.uniformMatrix4fv(p.uModel, false, node.worldMatrix.val);
             gl.uniform3f(p.uColor, r, g, b);
-            gl.uniform1f(p.uAlpha, node.alpha);
-            gl.uniform1f(p.uUnlit, node.unlit ? 1 : 0);
-            gl.uniform1f(p.uGrid, node.grid ? 1 : 0);
+            if (node.alpha !== lastAlpha) {
+                lastAlpha = node.alpha;
+                gl.uniform1f(p.uAlpha, lastAlpha);
+            }
+            const unlitVal = node.unlit ? 1 : 0;
+            if (unlitVal !== lastUnlit) {
+                lastUnlit = unlitVal;
+                gl.uniform1f(p.uUnlit, lastUnlit);
+            }
+            const gridVal = node.grid ? 1 : 0;
+            if (gridVal !== lastGrid) {
+                lastGrid = gridVal;
+                gl.uniform1f(p.uGrid, lastGrid);
+            }
 
             gl.drawArrays(gl.TRIANGLES, 0, lastEntry.data.vertexCount);
         }
@@ -800,7 +845,16 @@ export class ArcadeWorld3D extends Phaser.GameObjects.Extern implements IWorld3D
             if (node.alpha >= 0.995) {
                 this.opaqueQueue.push(node);
             } else {
-                this.translucentQueue.push({ node, distSq });
+                const slotIdx = this.translucentCount++;
+                let entry = this.translucentPool[slotIdx];
+                if (!entry) {
+                    entry = { node, distSq };
+                    this.translucentPool.push(entry);
+                } else {
+                    entry.node = node;
+                    entry.distSq = distSq;
+                }
+                this.translucentQueue.push(entry);
             }
         }
 

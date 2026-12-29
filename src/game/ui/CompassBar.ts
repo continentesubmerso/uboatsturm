@@ -35,6 +35,7 @@ export class CompassBar extends Phaser.GameObjects.Container {
     private readonly freighterDistanceText: Phaser.GameObjects.Text;
     private readonly corvetteDistanceText: Phaser.GameObjects.Text;
     private readonly labelPool: Phaser.GameObjects.Text[] = [];
+    private lastRoundedHeading = -1;
     private lastLorientLabel = '';
     private lastFreighterDistanceLabel = '';
     private lastCorvetteDistanceLabel = '';
@@ -48,8 +49,8 @@ export class CompassBar extends Phaser.GameObjects.Container {
         this.bgGraphic = scene.add.graphics();
         const hw = CompassBar.TAPE_W * 0.5;
         const hh = CompassBar.TAPE_H * 0.5;
-        this.bgGraphic.fillStyle(0x071018, 0.54);
-        this.bgGraphic.lineStyle(1, 0x3b5060, 0.5);
+        this.bgGraphic.fillStyle(0x071018, 0.42);
+        this.bgGraphic.lineStyle(0.85, 0x4b687c, 0.38);
         this.bgGraphic.fillRoundedRect(-hw, -hh, CompassBar.TAPE_W, CompassBar.TAPE_H, 6);
         this.bgGraphic.strokeRoundedRect(-hw, -hh, CompassBar.TAPE_W, CompassBar.TAPE_H, 6);
 
@@ -68,40 +69,53 @@ export class CompassBar extends Phaser.GameObjects.Container {
             this.labelPool.push(txt);
         }
 
+        const textShadow = {
+            offsetX: 1,
+            offsetY: 1,
+            color: '#03080d',
+            blur: 2,
+            stroke: false,
+            fill: true
+        };
+
         this.headingText = scene.add
-            .text(0, -16, '000°', {
+            .text(0, -17, '000°', {
                 fontFamily: 'monospace',
                 fontSize: '9px',
                 fontStyle: 'bold',
-                color: '#ffe082'
+                color: '#ffe082',
+                shadow: textShadow
             })
             .setOrigin(0.5);
 
         this.lorientText = scene.add
-            .text(0, -16, '', {
+            .text(0, 19, '', {
                 fontFamily: 'monospace',
                 fontSize: '8.5px',
                 fontStyle: 'bold',
-                color: '#8ce6f5'
+                color: '#8ce6f5',
+                shadow: textShadow
             })
             .setOrigin(0.5)
             .setVisible(false);
 
         this.freighterDistanceText = scene.add
-            .text(0, -16, '', {
+            .text(0, 19, '', {
                 fontFamily: 'monospace',
                 fontSize: '8.5px',
                 fontStyle: 'bold',
-                color: '#ffe082'
+                color: '#ffe082',
+                shadow: textShadow
             })
             .setOrigin(0.5)
             .setVisible(false);
         this.corvetteDistanceText = scene.add
-            .text(0, -16, '', {
+            .text(0, 19, '', {
                 fontFamily: 'monospace',
                 fontSize: '8.5px',
                 fontStyle: 'bold',
-                color: '#ff6259'
+                color: '#ff6259',
+                shadow: textShadow
             })
             .setOrigin(0.5)
             .setVisible(false);
@@ -130,7 +144,10 @@ export class CompassBar extends Phaser.GameObjects.Container {
 
         const normHeading = Phaser.Math.Wrap(headingDeg, 0, 360);
         const roundedHeading = Math.round(normHeading) % 360;
-        this.headingText.setText(`${roundedHeading.toString().padStart(3, '0')}°`);
+        if (roundedHeading !== this.lastRoundedHeading) {
+            this.lastRoundedHeading = roundedHeading;
+            this.headingText.setText(`${roundedHeading.toString().padStart(3, '0')}°`);
+        }
 
         const g = this.dynamicGraphic;
         g.clear();
@@ -188,7 +205,13 @@ export class CompassBar extends Phaser.GameObjects.Container {
             const wrapped = ((rawDeg % 360) + 360) % 360;
             const edgeFade = 1 - Math.pow(Math.abs(diff) / halfSpan, 2.8) * 0.7;
 
-            const cardinal = CARDINALS.find((c) => c.deg === wrapped);
+            let cardinal: CardinalPoint | undefined;
+            for (let c = 0; c < CARDINALS.length; c++) {
+                if (CARDINALS[c].deg === wrapped) {
+                    cardinal = CARDINALS[c];
+                    break;
+                }
+            }
             const isMajor = Boolean(cardinal) || wrapped % 30 === 0;
 
             const tickCol = cardinal?.deg === 0 ? 0xff6b5e : cardinal ? 0xf0c05a : 0x678094;
@@ -267,25 +290,20 @@ export class CompassBar extends Phaser.GameObjects.Container {
                     this.lastLorientLabel = txt;
                     this.lorientText.setText(txt);
                 }
-                const avoidCenterX =
-                    Math.abs(cx) < 38
-                        ? cx >= 0
-                            ? 46
-                            : -46
-                        : Phaser.Math.Clamp(cx, -maxTapeX + 20, maxTapeX - 20);
+                const avoidCenterX = Phaser.Math.Clamp(cx, -maxTapeX + 20, maxTapeX - 20);
                 const corvetteX = nearestCorvette
                     ? Phaser.Math.Clamp(
                           Phaser.Math.Angle.WrapDegrees(nearestCorvette.bearingDeg - normHeading) *
                               CompassBar.PX_PER_DEG,
-                          -maxTapeX,
-                          maxTapeX
+                          -maxTapeX + 20,
+                          maxTapeX - 20
                       )
                     : Number.NaN;
                 this.lorientText.setPosition(
                     avoidCenterX,
                     Number.isFinite(corvetteX) && Math.abs(avoidCenterX - corvetteX) < 48
-                        ? -25
-                        : -16
+                        ? 29
+                        : 19
                 );
                 this.lorientText.setColor(
                     hi ? (blinkOn ? '#6dff9e' : '#ffe082') : '#8ce6f5'
@@ -358,12 +376,11 @@ export class CompassBar extends Phaser.GameObjects.Container {
             const relDeg = Phaser.Math.Angle.WrapDegrees(
                 nearestFreighter.bearingDeg - normHeading
             );
-            let x = Phaser.Math.Clamp(
+            const x = Phaser.Math.Clamp(
                 relDeg * CompassBar.PX_PER_DEG,
                 -maxTapeX + 20,
                 maxTapeX - 20
             );
-            if (Math.abs(x) < 45) x = x >= 0 ? 45 : -45;
             const nearCorvette =
                 nearestCorvette &&
                 Math.abs(
@@ -375,8 +392,8 @@ export class CompassBar extends Phaser.GameObjects.Container {
                             -maxTapeX + 20,
                             maxTapeX - 20
                         )
-                ) < 46;
-            this.freighterDistanceText.setPosition(x, nearCorvette ? -27 : -16);
+                ) < 48;
+            this.freighterDistanceText.setPosition(x, nearCorvette ? 29 : 19);
             this.freighterDistanceText.setVisible(true);
         }
         if (surfaceDistancesEnabled && nearestCorvette) {
@@ -388,13 +405,12 @@ export class CompassBar extends Phaser.GameObjects.Container {
             const relDeg = Phaser.Math.Angle.WrapDegrees(
                 nearestCorvette.bearingDeg - normHeading
             );
-            let x = Phaser.Math.Clamp(
+            const x = Phaser.Math.Clamp(
                 relDeg * CompassBar.PX_PER_DEG,
                 -maxTapeX + 20,
                 maxTapeX - 20
             );
-            if (Math.abs(x) < 45) x = x >= 0 ? 45 : -45;
-            this.corvetteDistanceText.setPosition(x, -16);
+            this.corvetteDistanceText.setPosition(x, 19);
             this.corvetteDistanceText.setVisible(true);
         }
         if (!sawLorient) {

@@ -301,6 +301,9 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
     }
 
     public create(): void {
+        this.godMode = false;
+        this.mpMockActive = false;
+        this.mpMockTimeSec = 0;
         proceduralAudio.setGameplayActive(true);
 
         this.world3d = new ArcadeWorld3D(this);
@@ -391,11 +394,12 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
                     this.networkSync.notifyHostAiImpact('corvette_shell', x, z);
                 },
                 onStrafeCrewHit: (x, z) => {
-                    this.networkSync.notifyHostAiImpact('catalina_strafe', x, z);
-                    if (Math.hypot(x - this.submarine.x, z - this.submarine.z) <= 28) {
-                        return this.combatBridge.inflictExposedCrewCasualty(this.submarine, x, z);
-                    }
-                    return false;
+                    const remoteHit = this.networkSync.notifyHostAiImpact('catalina_strafe', x, z);
+                    const localHit =
+                        Math.hypot(x - this.submarine.x, z - this.submarine.z) <= 28
+                            ? this.combatBridge.inflictExposedCrewCasualty(this.submarine, x, z)
+                            : false;
+                    return localHit || remoteHit;
                 },
                 onBombDetonated: (x, z) => {
                     this.combatBridge.handleAerialBombDetonated(this.submarine, x, z);
@@ -503,6 +507,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
                 SHIFT: Phaser.Input.Keyboard.KeyCodes.SHIFT
             }) as Game['godKeys'];
             this.input.keyboard.on('keydown-G', (ev: KeyboardEvent) => {
+                if (ev.repeat) return;
                 const tag = (ev.target as HTMLElement | null)?.tagName;
                 if (tag === 'INPUT' || tag === 'TEXTAREA') return;
                 this.toggleGodMode();
@@ -549,6 +554,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
         this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
             proceduralAudio.setGameplayActive(false);
+            this.networkSync?.unbind();
             this.events.off(GUNNER_CAMERA_MODE_EVENT, onGunnerCameraMode);
             this.events.off(CAMERA_DIRECTOR_INPUT_EVENT, onCameraDirectorInput);
             document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
@@ -657,6 +663,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
         this.submarine.applyEmblem(session.emblemId);
         this.director.replicaMode = !isHost;
         this.networkSync.bind();
+        this.networkSync.activateSpawnProtection();
     }
 
     public respawnMultiplayer(): void {
@@ -831,6 +838,7 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             flakThirdPerson
         );
         this.submarine.updateFlakGun(dt, flakThirdPerson, flakAutoAim);
+        const readOnlyHits = session.mode === 'MULTI' && !session.isHost && !session.mpMock;
         this.flakGun.update(
             dt,
             this.director.catalinas,
@@ -839,7 +847,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             this.boundFlakHit,
             this.remoteSubmarines,
             this.boundFlakRemoteSubHit,
-            this.submarine
+            this.submarine,
+            readOnlyHits
         );
 
         // Atualiza torpedos, 88mm e 20mm usando pools fixos pré-alocados (Zero-GC)
@@ -851,7 +860,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             isDeep,
             this.boundTorpedoHit,
             this.boundTorpedoObstacleHit,
-            this.submarine
+            this.submarine,
+            readOnlyHits
         );
         this.deckGun.updateProjectiles(
             dt,
@@ -860,7 +870,8 @@ export class Game extends Phaser.Scene implements CombatStatusProvider {
             this.boundDeckGunHit,
             this.boundDeckGunSplash,
             this.boundDeckGunObstacleHit,
-            this.submarine
+            this.submarine,
+            readOnlyHits
         );
 
         this.combatBridge.resolveVesselToSubCollisions(

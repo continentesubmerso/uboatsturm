@@ -300,7 +300,14 @@ export class FireControlSystem {
             const dz = primary ? primary.z - tower.z : -1;
             const dist = primary ? Math.hypot(dx, dz) : 9999;
             const bearingToShip = Math.atan2(dx, -dz);
-            const canTrackTarget = shipAlive && dist <= FireControlSystem.PERISCOPE_MAX_RANGE_M;
+            const maxTrackRange =
+                periState === SubsystemState.DAMAGED
+                    ? BALANCE_CONFIG.damage.periscopeDamagedRangeM
+                    : Math.min(
+                          FireControlSystem.PERISCOPE_MAX_RANGE_M,
+                          BALANCE_CONFIG.sensors.visualHorizonMaxDistM
+                      );
+            const canTrackTarget = shipAlive && dist <= maxTrackRange;
             const desiredYaw = canTrackTarget ? bearingToShip : submarine.headingRad;
             const yawError = Phaser.Math.Angle.Wrap(desiredYaw - this.periscopeYawRad);
             const maxSlew = Phaser.Math.DegToRad(30) * dt;
@@ -528,25 +535,20 @@ export class FireControlSystem {
             return out;
         }
 
-        const p = this.world3d.projectToScreen(
+        this.world3d.projectToScreen(
             primary.x,
             primary.y + 3.2,
             primary.z,
             screenW,
-            screenH
+            screenH,
+            out.targetScreen
         );
-        out.targetScreen.x = p.x;
-        out.targetScreen.y = p.y;
-        out.targetScreen.visible = p.visible;
 
         const bow = submarine.getBowWorld();
         const leadWorld = this.computeTorpedoInterceptFor(primary, bow.x, bow.z);
 
         if (this.tdcLocked) {
-            const bp = this.world3d.projectToScreen(bow.x, 0.2, bow.z, screenW, screenH);
-            out.bowScreen.x = bp.x;
-            out.bowScreen.y = bp.y;
-            out.bowScreen.visible = bp.visible;
+            this.world3d.projectToScreen(bow.x, 0.2, bow.z, screenW, screenH, out.bowScreen);
         } else {
             out.bowScreen.x = -9999;
             out.bowScreen.y = -9999;
@@ -554,16 +556,14 @@ export class FireControlSystem {
         }
 
         if (this.tdcLocked && leadWorld) {
-            const lp = this.world3d.projectToScreen(
+            this.world3d.projectToScreen(
                 leadWorld.x,
                 0.2,
                 leadWorld.z,
                 screenW,
-                screenH
+                screenH,
+                out.leadScreen
             );
-            out.leadScreen.x = lp.x;
-            out.leadScreen.y = lp.y;
-            out.leadScreen.visible = lp.visible;
         } else {
             out.leadScreen.x = -9999;
             out.leadScreen.y = -9999;

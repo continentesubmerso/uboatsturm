@@ -5,6 +5,7 @@ import { Effects3D } from '../engine3d/Effects3D';
 import { ENTITY_SCALE_CONFIG } from '../config/entityScaleConfig';
 import {
     FREIGHTER_MAX_HP,
+    FREIGHTER_SINK_DURATION_SEC,
     TORPEDO_DAMAGE,
     SHELL_88_DAMAGE
 } from '../net/sharedConstants';
@@ -130,6 +131,63 @@ export class TargetShip3D {
     private secondaryBlastDone = false;
 
     private readonly fires: DamageFire[] = [];
+    private readonly firePool: DamageFire[] = [
+        { lx: 0, ly: 4.2, lz: 0, timer: 0 },
+        { lx: 0, ly: 4.2, lz: 0, timer: 0 },
+        { lx: 0, ly: 4.2, lz: 0, timer: 0 },
+        { lx: 0, ly: 4.2, lz: 0, timer: 0 },
+        { lx: 0, ly: 4.2, lz: 0, timer: 0 }
+    ];
+    private readonly sinkBubbleSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vy: 2.2,
+        life: 2.0,
+        s0: 0.22,
+        s1: 0.55,
+        a0: 0.75
+    };
+    private readonly sinkFoamSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vz: 0,
+        life: 2.2,
+        s0: 1.0,
+        s1: 3.0,
+        a0: 0.5
+    };
+    private readonly damageFireSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 3.5,
+        vz: 0,
+        drag: 1.2,
+        life: 0.6,
+        s0: 1.0,
+        s1: 2.1,
+        a0: 0.92,
+        color: 0xffd26a,
+        colorEnd: 0xb82e12
+    };
+    private readonly damageSmokeSpawn = {
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 3.8,
+        vz: 0,
+        life: 4.2,
+        s0: 1.1,
+        s1: 4.8,
+        a0: 0.54,
+        fadeIn: 0.14,
+        color: 0x1b1e21
+    };
     private static readonly REPLICA_FIRE_OFFSETS: readonly { lx: number; ly: number; lz: number }[] = [
         { lx: 0.0, ly: 4.2, lz: 8.0 },
         { lx: -2.2, ly: 4.2, lz: -10.0 },
@@ -265,11 +323,18 @@ export class TargetShip3D {
         if (this.state === 'sinking' || this.state === 'sunk') return;
         this.state = 'sinking';
         this.hp = 0;
+        this.speed = clamp(Math.hypot(this.replicaVx, this.replicaVz), 0, this.baseSpeed);
+        const sinH = Math.sin(this.headingRad);
+        const cosH = Math.cos(this.headingRad);
+        const worldLocalZ = -sinH * (wx - this.x) + cosH * (wz - this.z);
+        this.targetListRad = this.listSign * Phaser.Math.DegToRad(52);
+        this.targetPitchRad = (worldLocalZ < 0 ? -1 : 1) * Phaser.Math.DegToRad(26);
         this.sinkDepth = 0;
         this.sinkElapsed = 0;
+        this.secondaryBlastDone = false;
         this.replicaVx = 0;
         this.replicaVz = 0;
-        this.rootNode.visible = !this.hiddenByDeepFog;
+        this.rootNode.visible = this.shouldRenderMesh();
         if (!this.hiddenByDeepFog) {
             this.fx.surfaceExplosion(wx, wz, 1.35);
         }
@@ -371,27 +436,7 @@ export class TargetShip3D {
             this.z - this.world.cameraEye.z
         );
         if (this.state === 'sinking') {
-            this.sinkElapsed += dt;
-            this.sinkDepth += 2.6 * dt;
-            this.y = -this.sinkDepth;
-            this.listRad = linear(
-                this.listRad,
-                0.55 * this.listSign,
-                1 - Math.exp(-0.9 * dt)
-            );
-            this.pitchRad = linear(this.pitchRad, 0.28, 1 - Math.exp(-0.8 * dt));
-            if (!this.hiddenByDeepFog) {
-                this.emitSinkingFx(dt);
-                if (distCam <= 2400) {
-                    this.emitDamageFires(dt, distCam);
-                }
-            }
-            this.syncTransform();
-            if (this.sinkDepth > 30) {
-                this.state = 'sunk';
-                this.fires.length = 0;
-                this.rootNode.visible = false;
-            }
+            this.stepSinkingAnimation(dt, distCam, true);
             return;
         }
         if (!this.replicaHasTarget || this.state === 'sunk') return;
@@ -498,7 +543,13 @@ export class TargetShip3D {
     }
 
     /** Testa impacto de um torpedo contra a caixa orientada do casco do navio. */
-    public testTorpedoHit(wx: number, wy: number, wz: number, torpedoRadius = 1.4): ShipHitResult {
+    public testTorpedoHit(
+        wx: number,
+        wy: number,
+        wz: number,
+        torpedoRadius = 1.4,
+        dryRun = false
+    ): ShipHitResult {
         const miss: ShipHitResult = {
             hit: false,
             sunkNow: false,
@@ -531,11 +582,22 @@ export class TargetShip3D {
             return miss;
         }
 
+        if (dryRun) {
+            return {
+                hit: true,
+                sunkNow: false,
+                remainingHp: this.hp,
+                maxHp: TargetShip3D.MAX_HP,
+                shipName: this.name,
+                tonnage: this.tonnage
+            };
+        }
+
         return this.applyDamageAtWorld(wx, wz, lx, lz, TargetShip3D.TORPEDO_DAMAGE, 1.35);
     }
 
     /** Testa impacto de um projétil parabólico de 88mm na superfície perto/sobre o convés. */
-    public testShellHit(wx: number, wz: number, blastRadius = 4.2): ShipHitResult {
+    public testShellHit(wx: number, wz: number, blastRadius = 4.2, dryRun = false): ShipHitResult {
         const miss: ShipHitResult = {
             hit: false,
             sunkNow: false,
@@ -560,6 +622,17 @@ export class TargetShip3D {
         const hitZ = TargetShip3D.HALF_LENGTH + blastRadius + 2.0;
         if (Math.abs(lx) > hitX || Math.abs(lz) > hitZ) {
             return miss;
+        }
+
+        if (dryRun) {
+            return {
+                hit: true,
+                sunkNow: false,
+                remainingHp: this.hp,
+                maxHp: TargetShip3D.MAX_HP,
+                shipName: this.name,
+                tonnage: this.tonnage
+            };
         }
 
         return this.applyDamageAtWorld(wx, wz, lx, lz, TargetShip3D.SHELL_88_DAMAGE, 0.65);
@@ -604,13 +677,13 @@ export class TargetShip3D {
         this.alerted = true;
         this.listSign = worldLocalX >= 0 ? 1 : -1;
 
-        if (this.fires.length < 5) {
-            this.fires.push({
-                lx: Phaser.Math.Clamp(worldLocalX / TargetShip3D.SCALE_X, -5.2, 5.2),
-                ly: 4.2,
-                lz: Phaser.Math.Clamp(worldLocalZ / TargetShip3D.SCALE_Z, -34, 34),
-                timer: 0
-            });
+        if (this.fires.length < this.firePool.length) {
+            const f = this.firePool[this.fires.length];
+            f.lx = Phaser.Math.Clamp(worldLocalX / TargetShip3D.SCALE_X, -5.2, 5.2);
+            f.ly = 4.2;
+            f.lz = Phaser.Math.Clamp(worldLocalZ / TargetShip3D.SCALE_Z, -34, 34);
+            f.timer = 0;
+            this.fires.push(f);
         }
 
         let sunkNow = false;
@@ -680,40 +753,59 @@ export class TargetShip3D {
                 this.emitSailingFx(dt, distCam);
             }
         } else if (this.state === 'sinking') {
-            this.sinkElapsed += dt;
-            this.speed = Phaser.Math.Linear(this.speed, 0, 1 - Math.exp(-0.9 * dt));
-            this.advanceNavigation(dt);
-
-            if (!this.secondaryBlastDone && this.sinkElapsed >= 1.3) {
-                this.secondaryBlastDone = true;
-                const mid = this.localToWorld(0, 2, 4);
-                if (!this.hiddenByDeepFog) {
-                    this.fx.surfaceExplosion(mid.x, mid.z, 1.15);
-                }
-                this.onSecondaryExplosion?.(mid.x, mid.z);
-            }
-
-            this.listRad = Phaser.Math.Linear(this.listRad, this.targetListRad, 1 - Math.exp(-0.45 * dt));
-            this.pitchRad = Phaser.Math.Linear(this.pitchRad, this.targetPitchRad, 1 - Math.exp(-0.35 * dt));
-            this.sinkDepth += (1.1 + this.sinkElapsed * 0.6) * dt;
-            this.y = -this.sinkDepth;
-
-            if (!this.hiddenByDeepFog) {
-                this.emitSinkingFx(dt);
-            }
-
-            if (this.sinkDepth > 36) {
-                this.state = 'sunk';
-                this.fires.length = 0;
-                this.rootNode.visible = false;
-                return;
-            }
+            this.stepSinkingAnimation(dt, distCam, false);
+            return;
         }
 
         if (!this.hiddenByDeepFog && distCam <= 2400) {
             this.emitDamageFires(dt, distCam);
         }
         this.syncTransform();
+    }
+
+    private stepSinkingAnimation(dt: number, distCam: number, isReplica: boolean): void {
+        this.sinkElapsed += dt;
+        const t = clamp(this.sinkElapsed / FREIGHTER_SINK_DURATION_SEC, 0, 1);
+        this.speed = linear(this.speed, 0, 1 - Math.exp(-0.85 * dt));
+        if (!isReplica) {
+            this.advanceNavigation(dt);
+        } else if (this.speed > 0.01) {
+            this.x += Math.sin(this.headingRad) * this.speed * dt;
+            this.z += -Math.cos(this.headingRad) * this.speed * dt;
+        }
+
+        if (!this.secondaryBlastDone && this.sinkElapsed >= 1.3) {
+            this.secondaryBlastDone = true;
+            const mid = this.localToWorld(0, 2, 4);
+            if (!this.hiddenByDeepFog) {
+                this.fx.surfaceExplosion(mid.x, mid.z, 1.15);
+            }
+            if (!isReplica) {
+                this.onSecondaryExplosion?.(mid.x, mid.z);
+            }
+        }
+
+        const listRate = t < 0.25 ? 0.55 : 0.75;
+        this.listRad = linear(this.listRad, this.targetListRad, 1 - Math.exp(-listRate * dt));
+        this.pitchRad = linear(this.pitchRad, this.targetPitchRad, 1 - Math.exp(-0.45 * dt));
+        this.sinkDepth += (0.75 + 2.15 * t) * dt;
+        this.y = -this.sinkDepth;
+
+        if (!this.hiddenByDeepFog) {
+            this.emitSinkingFx(dt);
+            if (distCam <= 2400) {
+                this.emitDamageFires(dt, distCam);
+            }
+        }
+
+        this.syncTransform();
+        this.rootNode.visible = this.shouldRenderMesh();
+
+        if (this.sinkElapsed >= FREIGHTER_SINK_DURATION_SEC) {
+            this.state = 'sunk';
+            this.fires.length = 0;
+            this.rootNode.visible = false;
+        }
     }
 
     private advanceNavigation(dt: number): void {
@@ -813,29 +905,19 @@ export class TargetShip3D {
             this.sinkBubbleTimer = 0;
             const p = this.localToWorld(rnd(-5, 5), rnd(-1, 2), rnd(-34, 34));
             if (p.y < 0.2) {
-                this.fx.spawn('bubble', {
-                    x: p.x,
-                    y: p.y,
-                    z: p.z,
-                    vy: rnd(1.5, 3.2),
-                    life: rnd(1.6, 2.6),
-                    s0: 0.22,
-                    s1: 0.55,
-                    a0: 0.75
-                });
+                this.sinkBubbleSpawn.x = p.x;
+                this.sinkBubbleSpawn.y = p.y;
+                this.sinkBubbleSpawn.z = p.z;
+                this.sinkBubbleSpawn.vy = rnd(1.5, 3.2);
+                this.sinkBubbleSpawn.life = rnd(1.6, 2.6);
+                this.fx.spawn('bubble', this.sinkBubbleSpawn);
             }
             if (this.sinkDepth < 10) {
-                this.fx.spawn('foam', {
-                    x: p.x,
-                    y: 0,
-                    z: p.z,
-                    vx: rnd(-1.0, 1.0),
-                    vz: rnd(-1.0, 1.0),
-                    life: 2.2,
-                    s0: 1.0,
-                    s1: 3.0,
-                    a0: 0.5
-                });
+                this.sinkFoamSpawn.x = p.x;
+                this.sinkFoamSpawn.z = p.z;
+                this.sinkFoamSpawn.vx = rnd(-1.0, 1.0);
+                this.sinkFoamSpawn.vz = rnd(-1.0, 1.0);
+                this.fx.spawn('foam', this.sinkFoamSpawn);
             }
         }
     }
@@ -854,38 +936,29 @@ export class TargetShip3D {
             if (wp.y < 0.2) continue;
 
             if (!isDistant) {
-                this.fx.spawn('fire', {
-                    x: wp.x + rnd(-0.6, 0.6),
-                    y: wp.y + rnd(0, 0.8),
-                    z: wp.z + rnd(-0.6, 0.6),
-                    vx: rnd(-0.6, 0.6),
-                    vy: rnd(2.5, 5.2),
-                    vz: rnd(-0.6, 0.6),
-                    drag: 1.2,
-                    life: rnd(0.45, 0.8),
-                    s0: rnd(0.75, 1.3),
-                    s1: rnd(1.7, 2.6),
-                    a0: 0.92,
-                    color: 0xffd26a,
-                    colorEnd: 0xb82e12
-                });
+                this.damageFireSpawn.x = wp.x + rnd(-0.6, 0.6);
+                this.damageFireSpawn.y = wp.y + rnd(0, 0.8);
+                this.damageFireSpawn.z = wp.z + rnd(-0.6, 0.6);
+                this.damageFireSpawn.vx = rnd(-0.6, 0.6);
+                this.damageFireSpawn.vy = rnd(2.5, 5.2);
+                this.damageFireSpawn.vz = rnd(-0.6, 0.6);
+                this.damageFireSpawn.life = rnd(0.45, 0.8);
+                this.damageFireSpawn.s0 = rnd(0.75, 1.3);
+                this.damageFireSpawn.s1 = rnd(1.7, 2.6);
+                this.fx.spawn('fire', this.damageFireSpawn);
             }
 
             if (isDistant || Math.random() > 0.35) {
-                this.fx.spawn('smoke', {
-                    x: wp.x + rnd(-0.8, 0.8),
-                    y: wp.y + 1.4,
-                    z: wp.z + rnd(-0.8, 0.8),
-                    vx: rnd(-0.9, 0.9),
-                    vy: isDistant ? rnd(4.2, 6.4) : rnd(2.8, 4.8),
-                    vz: rnd(-0.9, 0.9),
-                    life: isDistant ? rnd(5.5, 7.5) : rnd(3.2, 5.2),
-                    s0: isDistant ? 1.8 : 1.1,
-                    s1: isDistant ? 7.8 : 4.8,
-                    a0: 0.54,
-                    fadeIn: 0.14,
-                    color: 0x1b1e21
-                });
+                this.damageSmokeSpawn.x = wp.x + rnd(-0.8, 0.8);
+                this.damageSmokeSpawn.y = wp.y + 1.4;
+                this.damageSmokeSpawn.z = wp.z + rnd(-0.8, 0.8);
+                this.damageSmokeSpawn.vx = rnd(-0.9, 0.9);
+                this.damageSmokeSpawn.vy = isDistant ? rnd(4.2, 6.4) : rnd(2.8, 4.8);
+                this.damageSmokeSpawn.vz = rnd(-0.9, 0.9);
+                this.damageSmokeSpawn.life = isDistant ? rnd(5.5, 7.5) : rnd(3.2, 5.2);
+                this.damageSmokeSpawn.s0 = isDistant ? 1.8 : 1.1;
+                this.damageSmokeSpawn.s1 = isDistant ? 7.8 : 4.8;
+                this.fx.spawn('smoke', this.damageSmokeSpawn);
             }
         }
     }

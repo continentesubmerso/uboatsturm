@@ -22,6 +22,7 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
     private readonly graphic: Phaser.GameObjects.Graphics;
     private readonly readout: Phaser.GameObjects.Text;
     private readonly reticleReadout: Phaser.GameObjects.Text;
+    private readonly reticleScaleLabels: Phaser.GameObjects.Text[] = [];
     private readonly reticleTargetMarker: Phaser.GameObjects.Arc;
     private readonly readoutBackground: Phaser.GameObjects.Rectangle;
     private readonly entryLabel: Phaser.GameObjects.Text;
@@ -56,7 +57,7 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
     private lastReadoutRange = Number.NaN;
     private lastReadoutHasTarget: boolean | undefined;
     private lastReadoutHasDistance: boolean | undefined;
-    private lastReadoutCalibrated: boolean | undefined;
+    private lastReadoutColorState = -1;
     private lastFireAmmo = Number.NaN;
     private lastFireCanFire: boolean | undefined;
     private lastFireReloadSeconds = Number.NaN;
@@ -114,24 +115,47 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
         this.reticleTargetMarker = scene.add
             .circle(0, 0, 3, 0xffdf83, 0.95)
             .setVisible(false);
+        const scaleMarks = ['200', '400', '600', '800'];
+        const scaleShadow = {
+            offsetX: 1,
+            offsetY: 1,
+            color: '#03080d',
+            blur: 2,
+            stroke: false,
+            fill: true
+        };
+        for (let i = 0; i < scaleMarks.length; i++) {
+            this.reticleScaleLabels.push(
+                scene.add
+                    .text(0, 0, scaleMarks[i], {
+                        fontFamily: 'monospace',
+                        fontSize: '7.5px',
+                        fontStyle: 'bold',
+                        color: '#a8c4d4',
+                        shadow: scaleShadow
+                    })
+                    .setOrigin(0, 0.5)
+                    .setVisible(false)
+            );
+        }
         this.readoutBackground = scene.add
-            .rectangle(0, 0, 1, 16, 0x071018, 0.78)
+            .rectangle(0, 0, 1, 16, 0x071018, 0.56)
             .setRounded(3)
-            .setStrokeStyle(1, 0x718493, 0.72)
+            .setStrokeStyle(0.85, 0x4b687c, 0.45)
             .setVisible(false);
         this.entryLabel = scene.add
-            .text(0, 0, '◎\n88mm', {
+            .text(0, 0, '88mm', {
                 fontFamily: 'monospace',
-                fontSize: '10px',
+                fontSize: '9.5px',
                 fontStyle: 'bold',
                 color: '#bcd0e0',
                 align: 'center'
             })
             .setOrigin(0.5);
         this.flakEntryLabel = scene.add
-            .text(0, 0, '◎\n20mm', {
+            .text(0, 0, '20mm', {
                 fontFamily: 'monospace',
-                fontSize: '9px',
+                fontSize: '9.5px',
                 fontStyle: 'bold',
                 color: '#bcd0e0',
                 align: 'center'
@@ -226,6 +250,7 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             this.graphic,
             this.readoutBackground,
             this.reticleTargetMarker,
+            ...this.reticleScaleLabels,
             this.readout,
             this.reticleReadout,
             this.entryLabel,
@@ -277,7 +302,7 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             leftStationX,
             stationCenterY
         );
-        this.entryLabel.setPosition(leftStationX, stationCenterY);
+        this.entryLabel.setPosition(leftStationX, stationCenterY + stationButtonHeight * 0.28);
         this.setHitArea(
             this.flakEntryHit,
             stationButtonWidth,
@@ -285,15 +310,22 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             rightStationX,
             stationCenterY
         );
-        this.flakEntryLabel.setPosition(rightStationX, stationCenterY);
-        this.setHitArea(this.fireHit, 190, 64, 112, height - 45);
-        this.fireLabel.setPosition(112, height - 48);
-        this.setHitArea(this.flakFireHit, 190, 64, 112, height - 45);
-        this.flakFireLabel.setPosition(112, height - 48);
-        this.setHitArea(this.crashHit, 108, 52, 72, height - 121);
-        this.crashLabel.setPosition(72, height - 121);
-        this.setHitArea(this.orbitHit, 112, 52, 192, height - 121);
-        this.orbitLabel.setPosition(192, height - 121);
+        this.flakEntryLabel.setPosition(rightStationX, stationCenterY + stationButtonHeight * 0.28);
+        this.setHitArea(this.fireHit, 190, 60, 112, height - 44);
+        this.fireLabel.setPosition(112, height - 46);
+        this.setHitArea(this.flakFireHit, 190, 60, 112, height - 44);
+        this.flakFireLabel.setPosition(112, height - 46);
+        this.setHitArea(this.crashHit, 108, 44, 68, height - 176);
+        this.crashLabel.setPosition(74, height - 176);
+        this.setHitArea(this.orbitHit, 104, 44, 192, height - 110);
+        this.orbitLabel.setPosition(192, height - 110);
+
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const radius = this.scopeRadius(height);
+        for (let i = 0; i < this.reticleScaleLabels.length; i++) {
+            this.reticleScaleLabels[i].setPosition(cx + 12, cy + ((i + 1) * radius) / 5);
+        }
         this.layoutReadoutPill();
         this.redraw();
     }
@@ -458,6 +490,9 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             this.reticleReadout.setVisible(false);
             this.reticleTargetMarker.setVisible(false);
             this.readoutBackground.setVisible(false);
+            for (let i = 0; i < this.reticleScaleLabels.length; i++) {
+                this.reticleScaleLabels[i].setVisible(false);
+            }
         }
         if (alpha > 0.001) {
             const cx = this.screenWidth / 2;
@@ -468,7 +503,15 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
                 this.drawFlakReticle(g, cx, cy, radius);
                 this.reticleTargetMarker.setVisible(false);
                 this.reticleReadout.setVisible(!!this.catalinaStatus?.inScene);
+                for (let i = 0; i < this.reticleScaleLabels.length; i++) {
+                    this.reticleScaleLabels[i].setVisible(false);
+                }
             } else {
+                for (let i = 0; i < this.reticleScaleLabels.length; i++) {
+                    this.reticleScaleLabels[i]
+                        .setVisible(true)
+                        .setAlpha(alpha * 0.68);
+                }
                 g.lineStyle(2, 0x0b141b, 0.72);
                 g.strokeCircle(cx, cy, radius + 3);
                 g.lineStyle(1.2, 0x85a4b5, 0.62);
@@ -535,6 +578,21 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             this.canEnter ? 0x0b2028 : 0x071018,
             this.canEnter ? 0x62b6d9 : 0x3b5060
         );
+        if (this.entryHit.visible) {
+            this.drawStationIcon88(
+                g,
+                this.entryHit.x,
+                this.entryHit.y - this.entryHit.height * 0.14,
+                this.canEnter
+            );
+            if (!this.canEnter) {
+                this.drawPadlockIcon(
+                    g,
+                    this.entryHit.x + this.entryHit.width * 0.5 - 8,
+                    this.entryHit.y - this.entryHit.height * 0.5 + 8
+                );
+            }
+        }
         this.redrawButton(
             this.flakEntryHit,
             this.flakEntryLabel,
@@ -543,6 +601,21 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             this.canEnterFlak ? 0x0b2028 : 0x071018,
             this.canEnterFlak ? 0x62b6d9 : 0x3b5060
         );
+        if (this.flakEntryHit.visible) {
+            this.drawStationIcon20(
+                g,
+                this.flakEntryHit.x,
+                this.flakEntryHit.y - this.flakEntryHit.height * 0.14,
+                this.canEnterFlak
+            );
+            if (!this.canEnterFlak) {
+                this.drawPadlockIcon(
+                    g,
+                    this.flakEntryHit.x + this.flakEntryHit.width * 0.5 - 8,
+                    this.flakEntryHit.y - this.flakEntryHit.height * 0.5 + 8
+                );
+            }
+        }
         const status = this.gunStatus;
         const ready = !!status?.canFire;
         const aligned =
@@ -560,6 +633,19 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             ready && aligned ? 0x3b3014 : ready ? 0x2a2111 : 0x071018,
             ready && aligned ? 0xffd26a : ready ? 0xe6b450 : 0x3b5060
         );
+        if (status && !status.canFire && status.ammoRemaining > 0 && this.fireHit.visible) {
+            const progress = Phaser.Math.Clamp(status.reloadProgress, 0, 1);
+            const x0 = this.fireHit.x - this.fireHit.width * 0.5;
+            const y0 = this.fireHit.y - this.fireHit.height * 0.5;
+            const fillW = this.fireHit.width * progress;
+            if (fillW > 1) {
+                g.fillStyle(0xffd26a, 0.14);
+                g.fillRoundedRect(x0 + 2, y0 + 2, Math.max(4, fillW - 4), this.fireHit.height - 4, 6);
+            }
+            const barWidth = (this.fireHit.width - 18) * progress;
+            g.fillStyle(0xffd26a, 0.9);
+            g.fillRoundedRect(x0 + 9, this.fireHit.y + this.fireHit.height * 0.5 - 8, barWidth, 3, 1.5);
+        }
         const flak = this.flakStatus;
         const flakReady = !!flak?.canFire;
         const flakAligned =
@@ -580,24 +666,44 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
         );
         if (flak?.isReloading && this.flakFireHit.visible) {
             const progress = Phaser.Math.Clamp(flak.reloadProgress, 0, 1);
+            const x0 = this.flakFireHit.x - this.flakFireHit.width * 0.5;
+            const y0 = this.flakFireHit.y - this.flakFireHit.height * 0.5;
+            const fillW = this.flakFireHit.width * progress;
+            if (fillW > 1) {
+                g.fillStyle(0x6dff9e, 0.12);
+                g.fillRoundedRect(x0 + 2, y0 + 2, Math.max(4, fillW - 4), this.flakFireHit.height - 4, 6);
+            }
             const barWidth = (this.flakFireHit.width - 18) * progress;
-            this.graphic.fillStyle(0x6dff9e, 0.9);
-            this.graphic.fillRoundedRect(
-                this.flakFireHit.x - this.flakFireHit.width * 0.5 + 9,
+            g.fillStyle(0x6dff9e, 0.9);
+            g.fillRoundedRect(
+                x0 + 9,
                 this.flakFireHit.y + this.flakFireHit.height * 0.5 - 8,
                 barWidth,
-                2.5,
-                1
+                3,
+                1.5
             );
         }
         this.redrawButton(this.crashHit, this.crashLabel, true, this.crashPressed, 0x281113, 0xd8564c);
+        if (this.crashHit.visible) {
+            const iconX = this.crashHit.x - 41;
+            const iconY = this.crashHit.y;
+            g.lineStyle(1.4, 0xff9b8e, 0.95);
+            for (let i = 0; i < 2; i++) {
+                const oy = iconY - 2.2 + i * 4.4;
+                g.beginPath();
+                g.moveTo(iconX - 3.2, oy - 1.5);
+                g.lineTo(iconX, oy + 1.5);
+                g.lineTo(iconX + 3.2, oy - 1.5);
+                g.strokePath();
+            }
+        }
         this.redrawButton(this.orbitHit, this.orbitLabel, true, this.orbitPressed, 0x102230, 0x62b6d9);
 
         if (this.entryLabel.visible) {
-            this.entryLabel.setAlpha(this.canEnter ? 1 : 0.42);
+            this.entryLabel.setAlpha(this.canEnter ? 0.95 : 0.34);
         }
         if (this.flakEntryLabel.visible) {
-            this.flakEntryLabel.setAlpha(this.canEnterFlak ? 1 : 0.42);
+            this.flakEntryLabel.setAlpha(this.canEnterFlak ? 0.95 : 0.34);
         }
         const textAlpha = alpha;
         this.readout.setAlpha(textAlpha);
@@ -625,24 +731,9 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
 
             const flak = this.flakStatus;
             if (flak) {
-                const azimuth = Math.round(flak.desiredAzimuthDeg);
-                const elevation = Math.round(flak.desiredElevationDeg);
-                const azSign = azimuth > 0 ? '+' : '';
-                const elSign = elevation > 0 ? '+' : '';
-                let readoutLabel: string;
-                if (flak.isBlockedByTower) {
-                    readoutLabel = 'TOWER — LINE OF FIRE BLOCKED';
-                } else if (inScene) {
-                    const formattedRange =
-                        this.activeLookoutCount === 0
-                            ? '---m'
-                            : flak.effectiveRangeM < 0
-                              ? 'LOW'
-                              : `${Math.round(flak.effectiveRangeM)}m`;
-                    readoutLabel = `RNG: ${formattedRange} • MAG ${flak.magazineAmmo}/${flak.magazineSize} (${flak.ammoRemaining}) • AZ ${azSign}${azimuth}°`;
-                } else {
-                    readoutLabel = `MAG ${flak.magazineAmmo}/${flak.magazineSize} (${flak.ammoRemaining}) • ELV ${elSign}${elevation}° • AZ ${azSign}${azimuth}°`;
-                }
+                const readoutLabel = flak.isBlockedByTower
+                    ? 'TOWER — LINE OF FIRE BLOCKED'
+                    : `MAG ${flak.magazineAmmo}/${flak.magazineSize} • ${flak.ammoRemaining}`;
                 if (readoutLabel !== this.lastFlakReadoutLabel) {
                     this.readout.setText(readoutLabel);
                     this.lastFlakReadoutLabel = readoutLabel;
@@ -740,22 +831,31 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
                 const formattedAzimuth = azimuth > 0 ? `+${azimuth}` : `${azimuth}`;
                 const formattedRange = hasDistance ? `${range}m` : '---m';
                 this.readout.setText(
-                    hasTarget
-                        ? `RNG: ${formattedRange}  •  AZ ${formattedAzimuth}°`
-                        : `RNG ${formattedRange}  •  AZ ${formattedAzimuth}°`
+                    `GUN RNG: ${formattedRange}  •  AZ ${formattedAzimuth}°`
                 );
                 this.lastReadoutAzimuth = azimuth;
                 this.lastReadoutRange = range;
                 this.lastReadoutHasTarget = hasTarget;
                 this.lastReadoutHasDistance = hasDistance;
             }
-            const calibrated =
-                target !== null &&
-                this.activeLookoutCount >= 1 &&
-                Math.abs(status.rangeM - target.distanceMeters) <= 25;
-            if (calibrated !== this.lastReadoutCalibrated) {
-                this.readout.setColor(calibrated ? '#6dff9e' : '#d8e8f4');
-                this.lastReadoutCalibrated = calibrated;
+            let colorState = 0;
+            if (target !== null && this.activeLookoutCount >= 1) {
+                const rangeDiff = Math.abs(status.rangeM - target.distanceMeters);
+                if (rangeDiff <= 25) {
+                    colorState = 2;
+                } else if (rangeDiff <= 80) {
+                    colorState = 1;
+                }
+            }
+            if (colorState !== this.lastReadoutColorState) {
+                this.readout.setColor(
+                    colorState === 2
+                        ? '#6dff9e'
+                        : colorState === 1
+                          ? '#ffd26a'
+                          : '#d8e8f4'
+                );
+                this.lastReadoutColorState = colorState;
             }
             const reloadSeconds = status.canFire || status.ammoRemaining <= 0
                 ? 0
@@ -844,19 +944,34 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
         cy: number,
         radius: number
     ): void {
-        g.lineStyle(1.3, 0x9bb7c5, 0.72);
-        g.strokeCircle(cx, cy, radius * 0.94);
-        g.lineStyle(1, 0x9bb7c5, 0.42);
-        g.strokeCircle(cx, cy, radius * 0.59);
-
         const gap = radius * 0.12;
         const armEnd = radius * 0.36;
-        g.lineStyle(1, 0xb6ccd6, 0.62);
+
+        // Halo escuro fino para legibilidade contra nuvens brancas e perto do sol
+        g.lineStyle(3.2, 0x050b10, 0.38);
+        g.strokeCircle(cx, cy, radius * 0.94);
+        g.lineStyle(2.8, 0x050b10, 0.34);
+        g.strokeCircle(cx, cy, radius * 0.59);
         g.lineBetween(cx - armEnd, cy, cx - gap, cy);
         g.lineBetween(cx + gap, cy, cx + armEnd, cy);
         g.lineBetween(cx, cy - armEnd, cx, cy - gap);
         g.lineBetween(cx, cy + gap, cx, cy + armEnd);
-        g.fillStyle(0x7fe4ff, 0.85);
+        g.lineStyle(3.2, 0x050b10, 0.48);
+        g.strokeCircle(cx, cy, 7);
+
+        g.lineStyle(1.3, 0x9bb7c5, 0.78);
+        g.strokeCircle(cx, cy, radius * 0.94);
+        g.lineStyle(1, 0x9bb7c5, 0.48);
+        g.strokeCircle(cx, cy, radius * 0.59);
+
+        g.lineStyle(1, 0xb6ccd6, 0.72);
+        g.lineBetween(cx - armEnd, cy, cx - gap, cy);
+        g.lineBetween(cx + gap, cy, cx + armEnd, cy);
+        g.lineBetween(cx, cy - armEnd, cx, cy - gap);
+        g.lineBetween(cx, cy + gap, cx, cy + armEnd);
+        g.fillStyle(0x050b10, 0.55);
+        g.fillCircle(cx, cy, 3.4);
+        g.fillStyle(0x7fe4ff, 0.9);
         g.fillCircle(cx, cy, 2.2);
         g.lineStyle(1.4, this.isFlakCalibrated() ? 0x5cff8f : 0xffb84d, 0.95);
         g.strokeCircle(cx, cy, 7);
@@ -877,6 +992,8 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
             -radius * 0.7,
             radius * 0.7
         );
+        g.fillStyle(0x050b10, 0.65);
+        g.fillCircle(cx + actualOffsetX, cy + actualOffsetY, 4.8);
         g.fillStyle(0xffb84d, 0.98);
         g.fillCircle(cx + actualOffsetX, cy + actualOffsetY, 3.5);
 
@@ -918,6 +1035,71 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
         g.fillPath();
     }
 
+    private drawStationIcon88(
+        g: Phaser.GameObjects.Graphics,
+        cx: number,
+        cy: number,
+        enabled: boolean
+    ): void {
+        const col = enabled ? 0x7fe4ff : 0x5e7688;
+        const alpha = enabled ? 0.92 : 0.34;
+        g.fillStyle(col, alpha * 0.35);
+        g.lineStyle(1.4, col, alpha);
+        // Base e escudo naval
+        g.fillRect(cx - 10, cy + 2, 12, 4);
+        g.strokeRect(cx - 10, cy + 2, 12, 4);
+        g.beginPath();
+        g.moveTo(cx - 8, cy + 2);
+        g.lineTo(cx - 6, cy - 4);
+        g.lineTo(cx + 1, cy - 4);
+        g.lineTo(cx + 2, cy + 2);
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+        // Cano longo horizontal 88mm
+        g.lineStyle(2.2, col, alpha);
+        g.lineBetween(cx + 1, cy - 1.5, cx + 16, cy - 2.5);
+    }
+
+    private drawStationIcon20(
+        g: Phaser.GameObjects.Graphics,
+        cx: number,
+        cy: number,
+        enabled: boolean
+    ): void {
+        const col = enabled ? 0x7fe4ff : 0x5e7688;
+        const alpha = enabled ? 0.92 : 0.34;
+        g.fillStyle(col, alpha * 0.35);
+        g.lineStyle(1.4, col, alpha);
+        // Pedestal e berço AA
+        g.beginPath();
+        g.moveTo(cx - 7, cy + 6);
+        g.lineTo(cx - 2, cy - 1);
+        g.lineTo(cx + 3, cy - 1);
+        g.lineTo(cx + 6, cy + 6);
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+        // Cano elevado ~40°
+        g.lineStyle(2, col, alpha);
+        g.lineBetween(cx - 1, cy - 1, cx + 12, cy - 11);
+        g.lineStyle(1.2, col, alpha * 0.85);
+        g.lineBetween(cx - 6, cy + 2, cx - 1, cy - 1);
+    }
+
+    private drawPadlockIcon(
+        g: Phaser.GameObjects.Graphics,
+        cx: number,
+        cy: number
+    ): void {
+        g.lineStyle(1.2, 0xff8a80, 0.72);
+        g.beginPath();
+        g.arc(cx, cy - 2, 2.2, Math.PI, 0, false);
+        g.strokePath();
+        g.fillStyle(0xff8a80, 0.65);
+        g.fillRect(cx - 3, cy - 1.5, 6, 4.5);
+    }
+
     private redrawButton(
         hit: Phaser.GameObjects.Rectangle,
         label: Phaser.GameObjects.Text,
@@ -934,11 +1116,11 @@ export class GunnerOverlay extends Phaser.GameObjects.Container {
         const w = hit.width;
         const h = hit.height;
         const g = this.graphic;
-        g.fillStyle(pressed ? stroke : fill, enabled ? 0.82 : 0.45);
-        g.lineStyle(1.4, stroke, enabled ? 0.9 : 0.42);
+        g.fillStyle(pressed ? stroke : fill, enabled ? 0.68 : 0.30);
+        g.lineStyle(1.2, stroke, enabled ? 0.85 : 0.34);
         g.fillRoundedRect(x - w / 2, y - h / 2, w, h, 8);
         g.strokeRoundedRect(x - w / 2, y - h / 2, w, h, 8);
-        label.setAlpha(hit.visible && enabled ? 1 : hit.visible ? 0.48 : 0);
+        label.setAlpha(hit.visible && enabled ? 1 : hit.visible ? 0.42 : 0);
     }
 }
 

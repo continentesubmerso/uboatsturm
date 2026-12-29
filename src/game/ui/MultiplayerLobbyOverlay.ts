@@ -174,6 +174,12 @@ export class MultiplayerLobbyOverlay extends Phaser.GameObjects.Container {
             this.callsign = clean;
         });
 
+        scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+            this.callsignInput.destroy();
+            netSession.onRoomList = undefined;
+            netSession.onJoinAck = undefined;
+        });
+
         netSession.onRoomList = (list) => {
             this.rooms = list;
             this.renderRooms();

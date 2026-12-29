@@ -5,6 +5,7 @@ import type { GunnerCameraMode } from '../GameTypes';
 
 export class GunCrankControl extends Phaser.GameObjects.Container {
     private readonly graphic: Phaser.GameObjects.Graphics;
+    private readonly actualPointerGraphic: Phaser.GameObjects.Graphics;
     private readonly joystickHit: Phaser.GameObjects.Rectangle;
     private readonly desiredMarker: Phaser.GameObjects.Arc;
     private readonly actualMarker: Phaser.GameObjects.Arc;
@@ -47,6 +48,7 @@ export class GunCrankControl extends Phaser.GameObjects.Container {
         this.sceneInput = scene.input;
 
         this.graphic = scene.add.graphics();
+        this.actualPointerGraphic = scene.add.graphics();
         this.angleLabel = scene.add
             .text(0, 0, 'AZ +0°', {
                 fontFamily: 'monospace',
@@ -64,7 +66,9 @@ export class GunCrankControl extends Phaser.GameObjects.Container {
             })
             .setOrigin(0.5);
         this.desiredMarker = scene.add.circle(0, 0, 3.8, 0x7fe4ff, 1);
-        this.actualMarker = scene.add.circle(0, 0, 3, 0xffb84d, 1);
+        this.actualMarker = scene.add
+            .circle(0, 0, 4.6, 0xff9b26, 1)
+            .setStrokeStyle(1.6, 0x050b10, 0.95);
         this.stickKnob = scene.add.container(0, 0);
         this.stickKnob.add([
             scene.add.circle(0, 0, 52 * 0.22, 0x152630, 1).setStrokeStyle(1.5, 0xb8c9d1, 0.9),
@@ -94,6 +98,7 @@ export class GunCrankControl extends Phaser.GameObjects.Container {
 
         this.add([
             this.graphic,
+            this.actualPointerGraphic,
             this.desiredMarker,
             this.actualMarker,
             this.stickKnob,
@@ -270,9 +275,9 @@ export class GunCrankControl extends Phaser.GameObjects.Container {
         const travel = radius * 0.43;
 
         g.clear();
-        g.fillStyle(0x071018, 0.92);
+        g.fillStyle(0x071018, 0.68);
         g.fillCircle(cx, cy, radius);
-        g.lineStyle(2, 0x314a59, 0.96);
+        g.lineStyle(1.6, 0x314a59, 0.72);
         g.strokeCircle(cx, cy, radius);
         if (this.mode === 'GUNNER_20') {
             g.lineStyle(1.5, 0x6a8290, 0.78);
@@ -326,13 +331,33 @@ export class GunCrankControl extends Phaser.GameObjects.Container {
         const desiredAngle = Phaser.Math.DegToRad(this.desiredBearingDeg);
         const actualAngle = Phaser.Math.DegToRad(this.actualBearingDeg);
         const markerRadius = radius - 9;
+        const cosActual = Math.cos(actualAngle);
+        const sinActual = Math.sin(actualAngle);
+        const innerR = Math.max(8, radius - 17);
+        const outerR = radius - 2;
+        const pg = this.actualPointerGraphic;
+        pg.clear();
+        pg.lineStyle(3.2, 0x050b10, 0.85);
+        pg.lineBetween(
+            cx + cosActual * innerR,
+            cy + sinActual * innerR,
+            cx + cosActual * outerR,
+            cy + sinActual * outerR
+        );
+        pg.lineStyle(1.8, 0xff9b26, 0.98);
+        pg.lineBetween(
+            cx + cosActual * innerR,
+            cy + sinActual * innerR,
+            cx + cosActual * outerR,
+            cy + sinActual * outerR
+        );
         this.desiredMarker.setPosition(
             cx + Math.cos(desiredAngle) * markerRadius,
             cy + Math.sin(desiredAngle) * markerRadius
         );
         this.actualMarker.setPosition(
-            cx + Math.cos(actualAngle) * markerRadius,
-            cy + Math.sin(actualAngle) * markerRadius
+            cx + cosActual * markerRadius,
+            cy + sinActual * markerRadius
         );
         this.stickKnob.setPosition(cx + this.stickX * travel, cy - this.stickY * travel);
     }

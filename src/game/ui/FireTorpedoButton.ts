@@ -24,6 +24,10 @@ export class FireTorpedoButton extends Phaser.GameObjects.Container {
     private operationalTubes = 4;
     private totalRemaining = 14;
     private flashTimer = 0;
+    private bestReloadProgress = 0;
+    private hasReloadingTube = false;
+    private lastKeyHintText = '';
+    private lastKeyHintColor = '';
 
     constructor(scene: Phaser.Scene, x: number, y: number, onFire?: () => void) {
         super(scene, x, y);
@@ -101,12 +105,38 @@ export class FireTorpedoButton extends Phaser.GameObjects.Container {
         this.operationalTubes = tubeStatus.operationalTubes;
         this.totalRemaining = tubeStatus.totalRemaining;
 
+        let bestReload = 0;
+        let reloading = false;
+        for (let i = 0; i < this.operationalTubes; i++) {
+            const p = this.tubes[i] ?? 0;
+            if (p > 0.005 && p < 0.999) {
+                reloading = true;
+                if (p > bestReload) bestReload = p;
+            }
+        }
+        this.hasReloadingTube = reloading;
+        this.bestReloadProgress = bestReload;
+
+        let hintText: string;
+        let hintColor: string;
         if (this.totalRemaining <= 0) {
-            this.keyHint.setText('SEM TORP.');
-            this.keyHint.setColor('#ff8a80');
+            hintText = 'SEM TORP.';
+            hintColor = '#ff8a80';
+        } else if (reloading) {
+            const pct = Math.round(bestReload * 20) * 5;
+            hintText = `×${this.totalRemaining} · ${pct}%`;
+            hintColor = '#f5b84d';
         } else {
-            this.keyHint.setText(`×${this.totalRemaining}`);
-            this.keyHint.setColor(this.totalRemaining <= 3 ? '#ffd27a' : '#9db4c6');
+            hintText = `×${this.totalRemaining}`;
+            hintColor = this.totalRemaining <= 3 ? '#ffd27a' : '#9db4c6';
+        }
+        if (hintText !== this.lastKeyHintText) {
+            this.lastKeyHintText = hintText;
+            this.keyHint.setText(hintText);
+        }
+        if (hintColor !== this.lastKeyHintColor) {
+            this.lastKeyHintColor = hintColor;
+            this.keyHint.setColor(hintColor);
         }
 
         this.buttonLabel.setAlpha(this.allowedByDepth && this.totalRemaining > 0 ? 1 : 0.4);
@@ -124,22 +154,35 @@ export class FireTorpedoButton extends Phaser.GameObjects.Container {
         const hh = h / 2;
 
         let fill = 0x071018;
-        let stroke = 0x3b5060;
-        let fillAlpha = 0.56;
+        let stroke = 0x4b687c;
+        let fillAlpha = 0.42;
         if (this.flashTimer > 0) {
             fill = 0xe86c2c;
             stroke = 0xfff0c2;
-            fillAlpha = 0.85;
+            fillAlpha = 0.82;
         } else if (this.allowedByDepth && this.canFire) {
             fill = this.isHovered ? 0x451a18 : 0x2e1210;
             stroke = this.hasSolution ? 0x6dff9e : 0xd9604e;
-            fillAlpha = 0.7;
+            fillAlpha = 0.58;
         }
 
         g.fillStyle(fill, fillAlpha);
-        g.lineStyle(this.hasSolution && this.canFire ? 1.5 : 1, stroke, this.allowedByDepth ? 0.78 : 0.35);
+        g.lineStyle(
+            this.hasSolution && this.canFire ? 1.4 : 0.85,
+            stroke,
+            this.allowedByDepth ? 0.72 : 0.32
+        );
         g.fillRoundedRect(-hw, -hh, w, h, 6);
         g.strokeRoundedRect(-hw, -hh, w, h, 6);
+
+        // Barra fina discreta de progresso de recarga na borda superior interna
+        if (this.allowedByDepth && this.hasReloadingTube && this.totalRemaining > 0) {
+            const topW = (w - 16) * Phaser.Math.Clamp(this.bestReloadProgress, 0, 1);
+            if (topW > 1) {
+                g.fillStyle(0xf5b84d, 0.72);
+                g.fillRoundedRect(-hw + 8, -hh + 2, topW, 1.5, 0.75);
+            }
+        }
 
         // 4 micro-barras de tubos na base
         const gap = 6;

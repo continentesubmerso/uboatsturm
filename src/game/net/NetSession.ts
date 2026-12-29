@@ -288,6 +288,8 @@ export class NetSession {
             this.ws = null;
         }
         this.connected = false;
+        this.roomCode = '';
+        this.hasCachedMeta.fill(0);
     }
 
     public subscribeRoomList(): void {
@@ -303,6 +305,8 @@ export class NetSession {
         emblemId: number
     ): void {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        this.roomCode = '';
+        this.hasCachedMeta.fill(0);
         this.writer.reset(MSG_CREATE_ROOM, 0, this.seq++);
         this.writer.writeU8(isPublic ? 1 : 0);
         this.writer.writeFixedAscii(sanitizeRoomName(name), MAX_ROOM_NAME_LEN);
@@ -313,6 +317,7 @@ export class NetSession {
 
     public joinRoom(code: string, callsign: string, emblemId: number): void {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        this.hasCachedMeta.fill(0);
         const cleanCode = code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, ROOM_CODE_LEN);
         this.roomCode = cleanCode;
         this.writer.reset(MSG_JOIN, 0, this.seq++);
@@ -437,6 +442,7 @@ export class NetSession {
 
         switch (type) {
             case MSG_ROOM_LIST: {
+                if (r.remaining() < 1) return;
                 const count = r.readU8();
                 const items: RoomListItem[] = [];
                 for (let i = 0; i < count && r.remaining() >= 30; i++) {
@@ -453,21 +459,26 @@ export class NetSession {
                 break;
             }
             case MSG_JOIN_ACK: {
+                if (r.remaining() < 8) return;
                 const result = r.readU8() as JoinResult;
                 const slotId = r.readU8();
                 const hostSlot = r.readU8();
                 const hostEpoch = r.readU8();
                 const serverTimeMs = r.readU32();
+                const ackCode =
+                    r.remaining() >= ROOM_CODE_LEN ? r.readFixedAscii(ROOM_CODE_LEN) : '';
                 if (result === JoinResult.OK) {
                     session.localSlot = slotId;
                     session.isHost = slotId === hostSlot;
                     this.hostSlot = hostSlot;
                     this.hostEpoch = hostEpoch;
+                    if (ackCode) this.roomCode = ackCode;
                 }
                 this.onJoinAck?.({ result, slotId, hostSlot, hostEpoch, serverTimeMs });
                 break;
             }
             case MSG_PLAYER_META: {
+                if (r.remaining() < 20) return;
                 const m = this.rxMeta;
                 m.slotId = r.readU8();
                 m.connected = r.readU8() !== 0;
@@ -489,7 +500,7 @@ export class NetSession {
                 break;
             }
             case MSG_SUB_STATE: {
-                if (r.remaining() < 24) return;
+                if (r.remaining() < 26) return;
                 decodeSubState(r, this.rxSubState);
                 this.onSubState?.(senderSlot, this.rxSubState);
                 break;
@@ -497,8 +508,8 @@ export class NetSession {
             case MSG_WORLD_SNAPSHOT:
             case MSG_WORLD_KEYFRAME: {
                 const isKeyframe = type === MSG_WORLD_KEYFRAME;
-                decodeWorldSnapshot(r, this.rxWorldSnap, isKeyframe);
-                if (this.rxWorldSnap.epoch < this.hostEpoch) return;
+                if (!decodeWorldSnapshot(r, this.rxWorldSnap, isKeyframe)) return;
+                if (((this.rxWorldSnap.epoch - this.hostEpoch) & 0xff) >= 128) return;
                 this.onWorldSnapshot?.(this.rxWorldSnap, isKeyframe);
                 break;
             }
@@ -532,6 +543,7 @@ export class NetSession {
                 break;
             }
             case MSG_HOST_TRANSFER: {
+                if (r.remaining() < 3) return;
                 const newHostSlot = r.readU8();
                 const newEpoch = r.readU8();
                 const reason = r.readU8();

@@ -163,15 +163,15 @@ export function decodeWorldSnapshot(
     r: NetReader,
     out: WorldSnapshotBuf,
     isKeyframe: boolean
-): void {
-    if (r.remaining() < 6) return;
+): boolean {
+    if (r.remaining() < 6) return false;
     out.epoch = r.readU8();
     out.hostTimeMs = r.readU32();
 
     const fCount = r.readU8();
-    if (fCount > MAX_SNAP_FREIGHTERS) return;
+    if (fCount > MAX_SNAP_FREIGHTERS) return false;
     for (let i = 0; i < fCount; i++) {
-        if (r.remaining() < 13) return;
+        if (r.remaining() < 13) return false;
         const dst = out.freighters[i];
         dst.active = r.readU8() !== 0;
         dst.stateIdx = r.readU8();
@@ -181,11 +181,11 @@ export function decodeWorldSnapshot(
         dst.hp = r.readU8();
     }
 
-    if (r.remaining() < 1) return;
+    if (r.remaining() < 1) return false;
     const cCount = r.readU8();
-    if (cCount > MAX_SNAP_CORVETTES) return;
+    if (cCount > MAX_SNAP_CORVETTES) return false;
     for (let i = 0; i < cCount; i++) {
-        if (r.remaining() < 13) return;
+        if (r.remaining() < 13) return false;
         const dst = out.corvettes[i];
         dst.active = r.readU8() !== 0;
         dst.stateIdx = r.readU8();
@@ -195,11 +195,11 @@ export function decodeWorldSnapshot(
         dst.hp = r.readU8();
     }
 
-    if (r.remaining() < 1) return;
+    if (r.remaining() < 1) return false;
     const aCount = r.readU8();
-    if (aCount > MAX_SNAP_CATALINAS) return;
+    if (aCount > MAX_SNAP_CATALINAS) return false;
     for (let i = 0; i < aCount; i++) {
-        if (r.remaining() < 13) return;
+        if (r.remaining() < 13) return false;
         const dst = out.catalinas[i];
         dst.active = r.readU8() !== 0;
         dst.x = r.readF32();
@@ -212,4 +212,5 @@ export function decodeWorldSnapshot(
         out.convoysSunk = r.readU16();
         out.escalationTier = r.readU8();
     }
+    return true;
 }

@@ -14,7 +14,13 @@ export interface ObstacleCircle {
 }
 
 export interface TorpedoTargetable {
-    testTorpedoHit(wx: number, wy: number, wz: number, torpedoRadius?: number): ShipHitResult;
+    testTorpedoHit(
+        wx: number,
+        wy: number,
+        wz: number,
+        torpedoRadius?: number,
+        dryRun?: boolean
+    ): ShipHitResult;
 }
 
 interface ActiveTorpedo {
@@ -134,7 +140,8 @@ export class TorpedoSystem {
         suppressSurfaceFoam: boolean,
         onShipHit?: (result: ShipHitResult, x: number, y: number, z: number) => void,
         onObstacleHit?: (x: number, y: number, z: number) => void,
-        localSub?: { x: number; y: number; z: number; headingRad: number }
+        localSub?: { x: number; y: number; z: number; headingRad: number },
+        readOnlyHits = false
     ): void {
         const targetList = Array.isArray(targets) ? targets : [targets];
 
@@ -220,7 +227,7 @@ export class TorpedoSystem {
                 }
             } else {
                 for (let k = 0; k < targetList.length; k++) {
-                    const hitRes = targetList[k].testTorpedoHit(t.x, t.y, t.z, 1.4);
+                    const hitRes = targetList[k].testTorpedoHit(t.x, t.y, t.z, 1.4, readOnlyHits);
                     if (hitRes.hit) {
                         this.deactivate(t);
                         onShipHit?.(hitRes, t.x, t.y, t.z);

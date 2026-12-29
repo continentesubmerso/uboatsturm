@@ -40,9 +40,12 @@ import {
     CORVETTE_SALVO_COOLDOWN_MIN_SEC,
     CORVETTE_SALVO_COOLDOWN_MAX_SEC,
     CORVETTE_SHELL_HORIZ_SPEED,
+    CORVETTE_LEAD_FACTOR,
     TORPEDO_DAMAGE,
     SHELL_88_DAMAGE,
     CATALINA_HITS_TO_SHOOT_DOWN,
+    CATALINA_HITS_TO_SUPPRESS,
+    CATALINA_ATTACK_ALTITUDE_Y,
     CATALINA_STRAFE_START_DIST_M,
     CATALINA_STRAFE_END_DIST_M,
     CATALINA_STRAFE_COOLDOWN_SEC,
@@ -64,19 +67,22 @@ import {
     AI_IMPACT_NOTIFY_CORVETTE_M,
     AI_IMPACT_NOTIFY_BOMB_M,
     AI_IMPACT_NOTIFY_STRAFE_M,
-    CATALINA_UNLOCK_CORVETTES_SPAWNED,
+    CATALINA_UNLOCK_CORVETTES_SUNK,
     CATALINA_INITIAL_SPAWN_DELAY_SEC,
     CATALINA_RESPAWN_MIN_SEC,
     CATALINA_RESPAWN_MAX_SEC,
     MIN_ENCOUNTER_SPAWN_DIST_M,
     INITIAL_ENCOUNTER_DIST_M,
-    INITIAL_ENCOUNTER_LONG_SPACING_M,
+    CONVOY_LONG_SPACING_M,
+    CONVOY_LAT_SPACING_M,
+    PHASE_0_FALLBACK_SEC,
     INITIAL_ENCOUNTER_SPEED_MIN_MPS,
     INITIAL_ENCOUNTER_SPEED_MAX_MPS,
     INITIAL_ENCOUNTER_SHIP_COUNT,
-    FIRST_CORVETTE_DELAY_SEC,
     computeEscalationTier,
-    computeCorvetteHitChance
+    computeCorvetteHitChance,
+    getCorvetteReloadMult,
+    getCorvetteChaseRangeM
 } from '../dist/server/game/net/sharedConstants.js';
 import { MULTIPLAYER_SPAWN_SLOTS, getCatalinaSlotForZone } from '../dist/server/game/net/MultiplayerRules.js';
 import { ATLANTIC_GEO } from '../dist/server/game/entities/AtlanticGeography.js';
@@ -86,16 +92,17 @@ import {
     isInsideTheaterHarborSafeZone
 } from '../dist/server/game/world/TheaterConfig.js';
 import {
-    computeProgressionMetrics,
+    computeEncounterPhase,
+    computePhaseSpawnProfile,
     getMinDistToAnyAnchor,
     sampleHunterThreatSpawn,
+    sampleOpeningInterceptConvoy,
+    sampleReliefWindowSec,
     sampleWestboundConvoySpawn,
     shouldRecycleEastboundShip
 } from '../dist/server/game/systems/EncounterProgressionRules.js';
 import { isDuplicateProj } from './headlessHostCodec.mjs';
 
-const CONVOY_LONG_SPACING_M = INITIAL_ENCOUNTER_LONG_SPACING_M;
-const CONVOY_LAT_SPACING_M = 48;
 const SURFACE_SPAWN_MAX_DIST_M = 2450;
 const SURFACE_DESPAWN_DIST_M = 2850;
 const RECHECK_COOLDOWN_SEC = 2.5;
@@ -197,22 +204,36 @@ function spawnHeadlessWestboundConvoy(
         }
     }
 
-    const courseHeading = sampleWestboundConvoySpawn(
-        world.theater,
-        world.anchorViews,
-        refAnchor.x,
-        refAnchor.z,
-        freeCount,
-        escortCount,
-        CONVOY_LONG_SPACING_M,
-        CONVOY_LAT_SPACING_M,
-        minDistM,
-        maxDistM,
-        candShipX,
-        candShipZ,
-        candEscortX,
-        candEscortZ
-    );
+    const courseHeading = isOpening
+        ? sampleOpeningInterceptConvoy(
+              world.theater,
+              world.anchorViews,
+              refAnchor.x,
+              refAnchor.z,
+              freeCount,
+              CONVOY_LONG_SPACING_M,
+              CONVOY_LAT_SPACING_M,
+              candShipX,
+              candShipZ,
+              candEscortX,
+              candEscortZ
+          )
+        : sampleWestboundConvoySpawn(
+              world.theater,
+              world.anchorViews,
+              refAnchor.x,
+              refAnchor.z,
+              freeCount,
+              escortCount,
+              CONVOY_LONG_SPACING_M,
+              CONVOY_LAT_SPACING_M,
+              minDistM,
+              maxDistM,
+              candShipX,
+              candShipZ,
+              candEscortX,
+              candEscortZ
+          );
     if (Number.isNaN(courseHeading)) return false;
 
     const groupId = world.nextConvoyGroupId++;
@@ -302,12 +323,18 @@ export function createHeadlessWorld(theater) {
     const players = [];
     const anchorViews = [];
     for (let i = 0; i < MULTIPLAYER_MAX_PLAYERS; i++) {
+        const slot = MULTIPLAYER_SPAWN_SLOTS[i] ?? MULTIPLAYER_SPAWN_SLOTS[0];
         players.push({
             connected: false,
-            x: 0,
+            x: slot.x,
             y: 0,
-            z: 0,
-            headingRad: 0,
+            z: slot.z,
+            prevX: slot.x,
+            prevZ: slot.z,
+            hasPrevPos: false,
+            vx: 0,
+            vz: 0,
+            headingRad: (slot.headingDeg * Math.PI) / 180,
             depthState: 0,
             flags: 0,
             ffPoints: 0,
@@ -366,13 +393,20 @@ export function createHeadlessWorld(theater) {
             headingRad: Math.PI * 0.5,
             speed: 42,
             flakHits: 0,
+            attackRunFlakHits: 0,
+            suppressed: false,
             targetSlot: -1,
-            phase: 'approaching',
+            phase: 'inactive',
             strafeCooldown: 0,
+            crewCasualtyCooldown: 0,
             bombsLeft: 0,
             bombRippleTimer: 0,
             outboundTimer: 0,
-            respawnTimer: 0
+            respawnTimer: 0,
+            crashTimer: 0,
+            crashSpeed: 0,
+            crashVy: 0,
+            crashTurnDir: 1
         });
     }
 
@@ -399,28 +433,22 @@ export function createHeadlessWorld(theater) {
         merchantsSunk: 0,
         corvettesSpawnedCount: 0,
         corvettesSunk: 0,
-        progressionPhase: 'FIRST_CORVETTE',
+        progressionPhase: 'PHASE_0_OPENING',
+        cycleState: 'PEAK',
+        openingConvoySpawned: false,
+        phase0Completed: false,
+        phase0ElapsedSec: 0,
+        reliefTimerSec: 0,
+        peakEncounterActive: false,
         nextConvoyGroupId: 1,
         nextAnchorPickIdx: 0,
-        freighterSpawnTimer: 25,
-        firstCorvetteTimer: FIRST_CORVETTE_DELAY_SEC,
+        freighterSpawnTimer: 0,
         corvetteSpawnTimer: 65,
         catalinaSpawnTimer: CATALINA_INITIAL_SPAWN_DELAY_SEC,
         catalinaGlobalCooldownSec: 0
     };
 
-    // Abertura didática imediata: 1 único comboio Oeste -> Leste a > 1300m do slot 0, sem corvetas
     syncAnchorViews(world);
-    spawnHeadlessWestboundConvoy(
-        world,
-        world.anchorViews[0],
-        INITIAL_ENCOUNTER_SHIP_COUNT,
-        0,
-        INITIAL_ENCOUNTER_DIST_M,
-        INITIAL_ENCOUNTER_DIST_M + 200,
-        true
-    );
-
     return world;
 }
 
@@ -517,6 +545,36 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
     world.simTimeSec += dt;
     syncAnchorViews(world);
 
+    let hasConnectedPlayer = false;
+    for (let i = 0; i < MULTIPLAYER_MAX_PLAYERS; i++) {
+        const p = world.players[i];
+        if (p.connected) {
+            hasConnectedPlayer = true;
+            if (!p.hasPrevPos) {
+                p.prevX = p.x;
+                p.prevZ = p.z;
+                p.hasPrevPos = true;
+                p.vx = 0;
+                p.vz = 0;
+            } else if (dt > 0) {
+                p.vx = (p.x - p.prevX) / dt;
+                p.vz = (p.z - p.prevZ) / dt;
+                p.prevX = p.x;
+                p.prevZ = p.z;
+            }
+        } else {
+            const slot = MULTIPLAYER_SPAWN_SLOTS[i] ?? MULTIPLAYER_SPAWN_SLOTS[0];
+            p.x = slot.x;
+            p.z = slot.z;
+            p.prevX = slot.x;
+            p.prevZ = slot.z;
+            p.hasPrevPos = false;
+            p.vx = 0;
+            p.vz = 0;
+        }
+    }
+    if (!hasConnectedPlayer) return;
+
     if (world.catalinaGlobalCooldownSec > 0) {
         world.catalinaGlobalCooldownSec = Math.max(0, world.catalinaGlobalCooldownSec - dt);
     }
@@ -607,8 +665,10 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
             continue;
         }
 
-        const mult = c.stateIdx === 1 ? CORVETTE_DAMAGED_SPEED_MULT : 1.0;
-        const chaseRange = 550 + escalationTier * 65;
+        const hpRatio = c.hp / CORVETTE_MAX_HP;
+        const mult = hpRatio < 0.35 ? 0.58 : hpRatio < 0.7 ? 0.8 : 1.0;
+        const chaseRange = getCorvetteChaseRangeM(escalationTier);
+        const reloadMult = getCorvetteReloadMult(escalationTier);
         const chaseTarget = findNearestSurfacePlayer(world, c.x, c.z, chaseRange);
         if (chaseTarget) {
             const dToTarget = Math.hypot(chaseTarget.x - c.x, chaseTarget.z - c.z);
@@ -654,16 +714,22 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
         if (c.fireCooldown <= 0) {
             const target = findNearestSurfacePlayer(world, c.x, c.z, CORVETTE_GUN_ENGAGE_RANGE_M);
             if (target) {
-                c.fireCooldown =
-                    CORVETTE_SALVO_COOLDOWN_MIN_SEC +
-                    Math.random() * (CORVETTE_SALVO_COOLDOWN_MAX_SEC - CORVETTE_SALVO_COOLDOWN_MIN_SEC);
+                c.fireCooldown = Math.max(
+                    1.8,
+                    (CORVETTE_SALVO_COOLDOWN_MIN_SEC +
+                        Math.random() * (CORVETTE_SALVO_COOLDOWN_MAX_SEC - CORVETTE_SALVO_COOLDOWN_MIN_SEC)) *
+                        reloadMult
+                );
                 const dist = Math.hypot(target.x - c.x, target.z - c.z);
+                const flightGuess = dist / CORVETTE_SHELL_HORIZ_SPEED;
+                const aimX = target.x + (target.vx ?? 0) * flightGuess * CORVETTE_LEAD_FACTOR;
+                const aimZ = target.z + (target.vz ?? 0) * flightGuess * CORVETTE_LEAD_FACTOR;
                 const hitChance = computeCorvetteHitChance(dist);
                 let impactX;
                 let impactZ;
                 if (Math.random() < hitChance) {
-                    impactX = target.x + (Math.random() * 2 - 1) * CORVETTE_HIT_SCATTER_M;
-                    impactZ = target.z + (Math.random() * 2 - 1) * CORVETTE_HIT_SCATTER_M;
+                    impactX = aimX + (Math.random() * 2 - 1) * CORVETTE_HIT_SCATTER_M;
+                    impactZ = aimZ + (Math.random() * 2 - 1) * CORVETTE_HIT_SCATTER_M;
                 } else {
                     const ang = Math.random() * Math.PI * 2;
                     const farT = Math.min(
@@ -678,8 +744,8 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
                         (CORVETTE_MISS_MIN_OFFSET_M +
                             Math.random() * (CORVETTE_MISS_MAX_OFFSET_M - CORVETTE_MISS_MIN_OFFSET_M)) *
                         (1 + 0.35 * farT);
-                    impactX = target.x + Math.cos(ang) * r;
-                    impactZ = target.z + Math.sin(ang) * r;
+                    impactX = aimX + Math.cos(ang) * r;
+                    impactZ = aimZ + Math.sin(ang) * r;
                 }
                 const dx = impactX - c.x;
                 const dz = impactZ - c.z;
@@ -700,53 +766,8 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
         activeCorvettes++;
     }
 
-    // Diretor de progressão compartilhado (OPENING -> FIRST_CORVETTE -> ESCALATING)
+    // Diretor de progressão compartilhado em fases + ciclo Dente de Serra (PICO <-> ALÍVIO)
     const refAnchor = pickActiveAnchor(world, false, false) ?? world.anchorViews[0];
-    if (world.progressionPhase === 'FIRST_CORVETTE') {
-        world.firstCorvetteTimer -= dt;
-        if (world.convoysSunk >= 1 || world.firstCorvetteTimer <= 0) {
-            const target = pickActiveAnchor(world, false, true) ?? refAnchor;
-            if (spawnHeadlessHunterCorvette(world, target)) {
-                world.progressionPhase = 'ESCALATING';
-                const stage = world.convoysSunk + Math.floor(world.corvettesSunk * 0.5);
-                const metrics = computeProgressionMetrics(stage, metricsOut);
-                world.freighterSpawnTimer = Math.min(world.freighterSpawnTimer, 10);
-                world.corvetteSpawnTimer = metrics.corvetteIntervalSec;
-            } else {
-                world.firstCorvetteTimer = RECHECK_COOLDOWN_SEC;
-            }
-        }
-    } else if (world.progressionPhase === 'ESCALATING') {
-        const stage = world.convoysSunk + Math.floor(world.corvettesSunk * 0.5);
-        const metrics = computeProgressionMetrics(stage, metricsOut);
-
-        if (activeFreighters < MAX_FREIGHTERS) {
-            world.freighterSpawnTimer -= dt;
-            if (world.freighterSpawnTimer <= 0 || activeFreighters === 0) {
-                const spawned = spawnHeadlessWestboundConvoy(
-                    world,
-                    refAnchor,
-                    metrics.convoySize,
-                    metrics.escortCount,
-                    MIN_ENCOUNTER_SPAWN_DIST_M,
-                    SURFACE_SPAWN_MAX_DIST_M,
-                    false
-                );
-                world.freighterSpawnTimer = spawned ? metrics.convoyIntervalSec : RECHECK_COOLDOWN_SEC;
-            }
-        }
-
-        if (activeCorvettes < metrics.maxCorvettes) {
-            world.corvetteSpawnTimer -= dt;
-            if (world.corvetteSpawnTimer <= 0) {
-                const target = pickActiveAnchor(world, false, true) ?? refAnchor;
-                const spawned = spawnHeadlessHunterCorvette(world, target);
-                world.corvetteSpawnTimer = spawned ? metrics.corvetteIntervalSec : RECHECK_COOLDOWN_SEC;
-            }
-        }
-    }
-
-    // Catalinas (desbloqueia após 2ª corveta ou HUNTED; cooldown global pós-abate 5-9 min)
     let activeCatalinas = 0;
     for (let i = 0; i < MAX_CATALINAS; i++) {
         if (world.catalinas[i].active) activeCatalinas++;
@@ -758,55 +779,172 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
             break;
         }
     }
-    const stage = world.convoysSunk + Math.floor(world.corvettesSunk * 0.5);
-    const metrics = computeProgressionMetrics(stage, metricsOut);
-    const catalinaUnlocked =
-        world.corvettesSpawnedCount >= CATALINA_UNLOCK_CORVETTES_SPAWNED || anyHunted;
 
-    if (
-        catalinaUnlocked &&
-        world.catalinaGlobalCooldownSec <= 0 &&
-        activeCatalinas < metrics.maxCatalinas
-    ) {
-        const catTarget = pickActiveAnchor(world, true, true);
-        if (catTarget) {
-            const targetZone = getTheaterZoneAt(world.theater, catTarget.x, catTarget.z).id;
-            const zoneSlot = getCatalinaSlotForZone(targetZone);
+    if (!world.phase0Completed) {
+        world.progressionPhase = 'PHASE_0_OPENING';
+        if (!world.openingConvoySpawned) {
+            world.freighterSpawnTimer -= dt;
+            if (world.freighterSpawnTimer <= 0) {
+                if (
+                    spawnHeadlessWestboundConvoy(
+                        world,
+                        refAnchor,
+                        INITIAL_ENCOUNTER_SHIP_COUNT,
+                        0,
+                        INITIAL_ENCOUNTER_DIST_M,
+                        INITIAL_ENCOUNTER_DIST_M + 60,
+                        true
+                    )
+                ) {
+                    world.openingConvoySpawned = true;
+                    world.phase0ElapsedSec = 0;
+                } else {
+                    world.freighterSpawnTimer = RECHECK_COOLDOWN_SEC;
+                }
+            }
+        } else {
+            world.phase0ElapsedSec += dt;
             if (
-                zoneSlot >= 0 &&
-                zoneSlot < MAX_CATALINAS &&
-                !world.catalinas[zoneSlot].active &&
-                world.catalinas[zoneSlot].respawnTimer <= 0
+                world.convoysSunk >= 1 ||
+                activeFreighters === 0 ||
+                world.phase0ElapsedSec >= PHASE_0_FALLBACK_SEC
             ) {
-                world.catalinaSpawnTimer -= dt;
-                if (world.catalinaSpawnTimer <= 0) {
-                    if (
-                        sampleHunterThreatSpawn(
-                            world.theater,
-                            world.anchorViews,
-                            catTarget.x,
-                            catTarget.z,
-                            2150,
-                            2400,
-                            true,
-                            threatSpawnOut
-                        )
-                    ) {
-                        const a = world.catalinas[zoneSlot];
-                        a.active = true;
-                        a.flakHits = 0;
-                        a.targetSlot = -1;
-                        a.phase = 'approaching';
-                        a.strafeCooldown = 0;
-                        a.bombsLeft = 0;
-                        a.bombRippleTimer = 0;
-                        a.outboundTimer = 0;
-                        a.x = threatSpawnOut.x;
-                        a.z = threatSpawnOut.z;
-                        a.headingRad = threatSpawnOut.headingRad;
-                        world.catalinaSpawnTimer = 24 + Math.random() * 24;
+                world.phase0Completed = true;
+                world.progressionPhase = computeEncounterPhase(
+                    world.convoysSunk,
+                    world.corvettesSunk,
+                    true
+                );
+                world.cycleState = 'RELIEF';
+                world.reliefTimerSec = sampleReliefWindowSec();
+                world.peakEncounterActive = false;
+            }
+        }
+    } else {
+        world.progressionPhase = computeEncounterPhase(
+            world.convoysSunk,
+            world.corvettesSunk,
+            true
+        );
+        const stage = world.convoysSunk + Math.floor(world.corvettesSunk * 0.5);
+        const metrics = computePhaseSpawnProfile(world.progressionPhase, stage, metricsOut);
+
+        let allowPeakSpawns = false;
+        if (world.cycleState === 'RELIEF') {
+            world.reliefTimerSec -= dt;
+            if (world.reliefTimerSec <= 0) {
+                world.cycleState = 'PEAK';
+                world.freighterSpawnTimer = 0;
+                world.corvetteSpawnTimer = 0;
+                world.peakEncounterActive = false;
+            }
+        } else if (
+            world.peakEncounterActive &&
+            activeFreighters === 0 &&
+            activeCorvettes === 0 &&
+            activeCatalinas === 0
+        ) {
+            world.cycleState = 'RELIEF';
+            world.reliefTimerSec = sampleReliefWindowSec();
+            world.peakEncounterActive = false;
+        } else {
+            allowPeakSpawns = true;
+        }
+
+        if (allowPeakSpawns) {
+            const allowStacking = world.progressionPhase === 'PHASE_3_CLIMAX';
+            if (
+                activeFreighters < MAX_FREIGHTERS &&
+                (allowStacking || (!world.peakEncounterActive && activeFreighters === 0 && activeCorvettes === 0))
+            ) {
+                world.freighterSpawnTimer -= dt;
+                if (world.freighterSpawnTimer <= 0 || activeFreighters === 0) {
+                    const spawned = spawnHeadlessWestboundConvoy(
+                        world,
+                        refAnchor,
+                        metrics.convoySize,
+                        metrics.escortCount,
+                        MIN_ENCOUNTER_SPAWN_DIST_M,
+                        SURFACE_SPAWN_MAX_DIST_M,
+                        false
+                    );
+                    if (spawned) {
+                        world.peakEncounterActive = true;
+                        world.freighterSpawnTimer = metrics.convoyIntervalSec;
                     } else {
-                        world.catalinaSpawnTimer = RECHECK_COOLDOWN_SEC;
+                        world.freighterSpawnTimer = RECHECK_COOLDOWN_SEC;
+                    }
+                }
+            }
+
+            if (allowStacking && activeCorvettes < metrics.maxCorvettes) {
+                world.corvetteSpawnTimer -= dt;
+                if (world.corvetteSpawnTimer <= 0) {
+                    const target = pickActiveAnchor(world, false, true) ?? refAnchor;
+                    const spawned = spawnHeadlessHunterCorvette(world, target);
+                    world.corvetteSpawnTimer = spawned ? metrics.corvetteIntervalSec : RECHECK_COOLDOWN_SEC;
+                }
+            }
+        }
+
+        // Catalinas (desbloqueia após 2ª corveta afundada ou HUNTED; cooldown global pós-abate 5-9 min)
+        const catalinaUnlocked =
+            world.corvettesSunk >= CATALINA_UNLOCK_CORVETTES_SUNK || anyHunted;
+
+        if (
+            catalinaUnlocked &&
+            (world.cycleState === 'PEAK' || anyHunted) &&
+            world.catalinaGlobalCooldownSec <= 0 &&
+            activeCatalinas < metrics.maxCatalinas
+        ) {
+            const catTarget = pickActiveAnchor(world, true, true);
+            if (catTarget) {
+                const targetZone = getTheaterZoneAt(world.theater, catTarget.x, catTarget.z).id;
+                const zoneSlot = getCatalinaSlotForZone(targetZone);
+                if (
+                    zoneSlot >= 0 &&
+                    zoneSlot < MAX_CATALINAS &&
+                    !world.catalinas[zoneSlot].active &&
+                    world.catalinas[zoneSlot].respawnTimer <= 0
+                ) {
+                    world.catalinaSpawnTimer -= dt;
+                    if (world.catalinaSpawnTimer <= 0) {
+                        if (
+                            sampleHunterThreatSpawn(
+                                world.theater,
+                                world.anchorViews,
+                                catTarget.x,
+                                catTarget.z,
+                                2150,
+                                2400,
+                                true,
+                                threatSpawnOut
+                            )
+                        ) {
+                            const a = world.catalinas[zoneSlot];
+                            a.active = true;
+                            a.flakHits = 0;
+                            a.attackRunFlakHits = 0;
+                            a.suppressed = false;
+                            a.y = 34;
+                            a.targetSlot = -1;
+                            a.phase = 'approaching';
+                            a.strafeCooldown = 0;
+                            a.crewCasualtyCooldown = 0;
+                            a.bombsLeft = 0;
+                            a.bombRippleTimer = 0;
+                            a.outboundTimer = 0;
+                            a.crashTimer = 0;
+                            a.crashSpeed = a.speed;
+                            a.crashVy = 0;
+                            a.crashTurnDir = 1;
+                            a.x = threatSpawnOut.x;
+                            a.z = threatSpawnOut.z;
+                            a.headingRad = threatSpawnOut.headingRad;
+                            world.catalinaSpawnTimer = 24 + Math.random() * 24;
+                        } else {
+                            world.catalinaSpawnTimer = RECHECK_COOLDOWN_SEC;
+                        }
                     }
                 }
             }
@@ -817,6 +955,29 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
         const a = world.catalinas[i];
         const sec = world.catalinaSectors[i];
         if (!a.active) continue;
+        if (a.phase === 'crashing') {
+            a.crashTimer += dt;
+            a.crashSpeed *= Math.exp(-0.3 * dt);
+            a.crashVy = Math.max(-24, a.crashVy - 9.2 * dt);
+            a.headingRad = ((a.headingRad + a.crashTurnDir * 0.22 * dt) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+            a.x += Math.sin(a.headingRad) * a.crashSpeed * dt;
+            a.z -= Math.cos(a.headingRad) * a.crashSpeed * dt;
+            a.y += a.crashVy * dt;
+            if (a.y <= 0.65 || a.crashTimer >= 8.0) {
+                a.y = 0;
+                a.active = false;
+                a.phase = 'inactive';
+            }
+            continue;
+        }
+        if (a.crewCasualtyCooldown > 0) {
+            a.crewCasualtyCooldown = Math.max(0, a.crewCasualtyCooldown - dt);
+        }
+
+        if (isInsideTheaterHarborSafeZone(world.theater, a.x, a.z)) {
+            a.phase = 'departing';
+            a.outboundTimer = 14.0;
+        }
 
         let target = a.targetSlot >= 0 ? world.players[a.targetSlot] : null;
         if (
@@ -834,8 +995,14 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
             target = findNearestVisiblePlayer(world, a.x, a.z, Infinity);
             if (target) {
                 a.targetSlot = world.players.indexOf(target);
+            } else if (a.phase !== 'departing') {
+                a.phase = 'departing';
+                a.outboundTimer = 12.0;
             }
         }
+
+        const targetY = a.phase === 'attacking' || a.phase === 'approaching' ? CATALINA_ATTACK_ALTITUDE_Y : 34;
+        a.y += (targetY - a.y) * Math.min(1, 1.8 * dt);
 
         if (a.phase === 'approaching' && target) {
             const desiredHeading = Math.atan2(target.x - a.x, -(target.z - a.z));
@@ -863,7 +1030,10 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
                 const yaw = Math.atan2(target.x - a.x, -(target.z - a.z));
                 const pitch = Math.atan2(-a.y, Math.max(1, distToTarget));
                 onFire(FIRE_WEAPON_CATALINA_STRAFE, i, a.x, a.y, a.z, yaw, pitch);
-                scheduleAiImpact(world, target.x, target.z, distToTarget / 190, DMG_WEAPON_CATALINA_STRAFE);
+                if (a.crewCasualtyCooldown <= 0 && Math.random() < 0.32) {
+                    a.crewCasualtyCooldown = 0.72;
+                    scheduleAiImpact(world, target.x, target.z, distToTarget / 190, DMG_WEAPON_CATALINA_STRAFE);
+                }
             }
             if (distToTarget <= CATALINA_BOMB_OVERFLIGHT_RANGE_M) {
                 a.phase = 'attacking';
@@ -892,7 +1062,15 @@ export function stepHeadlessWorld(world, dt, onFire, onStateEvent) {
         } else if (a.phase === 'outbound') {
             a.outboundTimer -= dt;
             if (a.outboundTimer <= 0) {
+                a.attackRunFlakHits = 0;
                 a.phase = 'approaching';
+            }
+        } else if (a.phase === 'departing') {
+            a.outboundTimer -= dt;
+            if (a.outboundTimer <= 0) {
+                a.active = false;
+                a.phase = 'inactive';
+                a.respawnTimer = 24 + Math.random() * 24;
             }
         }
     }
@@ -959,10 +1137,23 @@ export function handleHeadlessHit(world, senderSlot, kind, targetIdx, weapon, pr
         }
     } else if (kind === HIT_KIND_CATALINA) {
         const a = world.catalinas[targetIdx];
-        if (!a || !a.active || Math.hypot(a.x - hitX, a.z - hitZ) > AI_HIT_VALIDATE_CATALINA_RADIUS_M) return;
+        if (!a || !a.active || a.phase === 'crashing' || Math.hypot(a.x - hitX, a.z - hitZ) > AI_HIT_VALIDATE_CATALINA_RADIUS_M) return;
         a.flakHits++;
+        a.attackRunFlakHits++;
+        if (a.attackRunFlakHits >= CATALINA_HITS_TO_SUPPRESS && a.phase !== 'departing') {
+            a.suppressed = true;
+            a.phase = 'departing';
+            a.outboundTimer = 12.0;
+            a.bombsLeft = 0;
+        }
         if (a.flakHits >= CATALINA_HITS_TO_SHOOT_DOWN) {
-            a.active = false;
+            a.phase = 'crashing';
+            a.crashTimer = 0;
+            a.crashSpeed = a.speed;
+            a.crashVy = -1.2;
+            a.crashTurnDir = Math.random() < 0.5 ? -1 : 1;
+            a.bombsLeft = 0;
+            a.targetSlot = -1;
             const cd =
                 CATALINA_RESPAWN_MIN_SEC +
                 Math.random() * (CATALINA_RESPAWN_MAX_SEC - CATALINA_RESPAWN_MIN_SEC);
